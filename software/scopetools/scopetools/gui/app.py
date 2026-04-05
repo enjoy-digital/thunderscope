@@ -435,8 +435,14 @@ class ScopeApp:
             dpg.set_value("trig_source", f"CH{trig_ch + 1}")
             self.waveform_plot.set_trigger_level(0.0)
 
-            # --- Reconfigure and verify ---
+            # --- Reconfigure and set axis ticks ---
             self._on_channel_changed()
+            td = self.timebase_panel.time_div
+            p0 = self.channel_panels[active_chs[0]]
+            self.waveform_plot.set_axis_limits(
+                x_max_us=td * 10 * 1e6, y_range_v=p0.range_v,
+                time_div_s=td, v_div=p0.v_div)
+
             verify_wf = self.scope.capture(active_chs, self.n_samples, self.downsampling)
             self.current_waveform = verify_wf
             self._display_waveform(verify_wf)
@@ -524,17 +530,14 @@ class ScopeApp:
         # Set Y axis to match the first active channel's V/div.
         if self.active_channels:
             p = self.channel_panels[self.active_channels[0]]
-            self.waveform_plot.set_axis_limits(y_range_v=p.range_v)
+            self.waveform_plot.set_axis_limits(y_range_v=p.range_v, v_div=p.v_div)
 
     def _on_timebase_changed(self, n_samples, downsampling):
         self.n_samples = n_samples
         self.downsampling = downsampling
-        # Set X axis to the exact configured time window so the change is visible.
-        total_us = self.timebase_panel.time_div * 10 * 1e6
-        try:
-            dpg.set_axis_limits("x_axis", 0, total_us)
-        except Exception:
-            pass
+        td = self.timebase_panel.time_div
+        total_us = td * 10 * 1e6
+        self.waveform_plot.set_axis_limits(x_max_us=total_us, time_div_s=td)
 
     def _get_waveform(self):
         return self.current_waveform

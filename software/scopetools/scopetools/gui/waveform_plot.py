@@ -14,6 +14,28 @@ import dearpygui.dearpygui as dpg
 MAX_DISPLAY_POINTS = 2000
 PERSISTENCE_DEPTH  = 8
 
+def _format_time(t_s):
+    """Format a time value with proper SI units for axis ticks."""
+    if t_s == 0:
+        return "0"
+    if abs(t_s) >= 1.0:
+        return f"{t_s:.3g} s"
+    if abs(t_s) >= 1e-3:
+        return f"{t_s*1e3:.3g} ms"
+    if abs(t_s) >= 1e-6:
+        return f"{t_s*1e6:.3g} us"
+    return f"{t_s*1e9:.3g} ns"
+
+def _format_voltage(v):
+    """Format a voltage value with proper SI units for axis ticks."""
+    if v == 0:
+        return "0"
+    if abs(v) >= 1.0:
+        return f"{v:.3g} V"
+    if abs(v) >= 1e-3:
+        return f"{v*1e3:.3g} mV"
+    return f"{v*1e6:.3g} uV"
+
 class WaveformPlot:
     """Professional-grade waveform plot with scope graticule, cursors,
     trigger level indicator, ground markers, and persistence."""
@@ -235,13 +257,41 @@ class WaveformPlot:
             dpg.fit_axis_data("y_axis")
             self._first_update = False
 
-    def set_axis_limits(self, x_max_us=None, y_range_v=None):
-        """Set explicit axis limits (called when time/div or V/div changes)."""
+    def set_axis_limits(self, x_max_us=None, y_range_v=None,
+                        time_div_s=None, v_div=None):
+        """Set axis limits and division ticks like a real scope graticule.
+
+        Args:
+            x_max_us:   Total X range in microseconds.
+            y_range_v:  Total Y range in volts (symmetric around 0).
+            time_div_s: Time per division in seconds (for tick labels).
+            v_div:      Voltage per division (for tick labels).
+        """
         try:
             if x_max_us is not None:
                 dpg.set_axis_limits("x_axis", 0, x_max_us)
             if y_range_v is not None:
                 dpg.set_axis_limits("y_axis", -y_range_v / 2, y_range_v / 2)
+
+            # Set X axis ticks at division boundaries (10 divisions).
+            if time_div_s is not None:
+                x_ticks = []
+                for i in range(11):  # 0 to 10 divisions.
+                    t_s = time_div_s * i
+                    t_us = t_s * 1e6
+                    label = _format_time(t_s)
+                    x_ticks.append((label, t_us))
+                dpg.set_axis_ticks("x_axis", tuple(x_ticks))
+
+            # Set Y axis ticks at division boundaries (8 divisions, symmetric).
+            if v_div is not None:
+                y_ticks = []
+                for i in range(-4, 5):  # -4 to +4 divisions.
+                    v = v_div * i
+                    label = _format_voltage(v)
+                    y_ticks.append((label, v))
+                dpg.set_axis_ticks("y_axis", tuple(y_ticks))
+
         except Exception:
             pass
 
