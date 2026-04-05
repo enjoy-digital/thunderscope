@@ -606,12 +606,15 @@ class ScopeApp:
             return
 
         try:
-            # Use FFT span override if set, otherwise use timebase downsampling.
+            # Use FFT span override if set, otherwise use timebase settings.
             ds = self.downsampling
-            fft_ds = self.fft_plot.get_preferred_downsampling()
+            ns = self.n_samples
+            fft_ds, fft_ns = self.fft_plot.get_capture_override()
             if fft_ds is not None:
                 ds = fft_ds
-            waveform = self.scope.capture(self.active_channels, self.n_samples, ds)
+            if fft_ns is not None:
+                ns = fft_ns
+            waveform = self.scope.capture(self.active_channels, ns, ds)
 
             for ch in self.active_channels:
                 if ch in waveform.channels:

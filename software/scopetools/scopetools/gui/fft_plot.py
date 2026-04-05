@@ -33,9 +33,11 @@ class FFTPlot:
         self._trace_accum = {}
         self._trace_depth = 16
         self._x_fitted = False
-        # Span control: override downsampling for FFT capture.
-        self.span_mode = "auto"  # "auto" = follow timebase, or explicit span.
-        self.span_ds = 1         # Downsampling override for FFT capture.
+        # Span control: override capture settings for FFT.
+        self.span_mode = "auto"
+        self.span_ds = None
+        self.span_n_samples = None
+        self._auto_ds = None  # Auto-detected downsampling.
 
     def create(self, height=520):
         with dpg.group():
@@ -62,8 +64,8 @@ class FFTPlot:
                 dpg.add_spacer(width=10)
                 dpg.add_text("Span:")
                 s = dpg.add_combo(
-                    ["Auto", "500 MHz", "100 MHz", "50 MHz", "10 MHz",
-                     "5 MHz", "1 MHz", "500 kHz", "100 kHz"],
+                    ["Auto", "500 MHz", "100 MHz", "10 MHz", "1 MHz",
+                     "100 kHz", "50 kHz", "10 kHz", "5 kHz"],
                     default_value="Auto", tag="fft_span",
                     callback=self._on_span, width=90)
                 with dpg.tooltip(s):
@@ -114,36 +116,41 @@ class FFTPlot:
         self._on_clear()
 
     SPAN_MAP = {
-        "Auto": 0,
-        "500 MHz": 500e6,
-        "100 MHz": 100e6,
-        "50 MHz": 50e6,
-        "10 MHz": 10e6,
-        "5 MHz": 5e6,
-        "1 MHz": 1e6,
-        "500 kHz": 500e3,
-        "100 kHz": 100e3,
+        "Auto":     0,
+        "500 MHz":  500e6,
+        "100 MHz":  100e6,
+        "10 MHz":   10e6,
+        "1 MHz":    1e6,
+        "100 kHz":  100e3,
+        "50 kHz":   50e3,
+        "10 kHz":   10e3,
+        "5 kHz":    5e3,
     }
 
     def _on_span(self, sender, value):
         span_hz = self.SPAN_MAP.get(value, 0)
         if span_hz == 0:
             self.span_mode = "auto"
-            self.span_ds = 1
+            self.span_ds = None
+            self.span_n_samples = None
         else:
             self.span_mode = "fixed"
             # Required sample rate = 2 * span (Nyquist).
             required_rate = span_hz * 2
-            # Downsampling from 1GHz base.
             self.span_ds = max(1, int(1e9 / required_rate))
+            # Use more samples for wider spans to keep resolution reasonable.
+            # Target: at least 1000 frequency bins (resolution = span / 1000).
+            self.span_n_samples = max(10000, min(100000, int(required_rate / span_hz * 2000)))
         self._on_clear()
         self._x_fitted = False
 
-    def get_preferred_downsampling(self):
-        """Return the downsampling the app should use when FFT tab is active."""
+    def get_capture_override(self):
+        """Return (downsampling, n_samples) override, or (None, None) for auto."""
         if self.span_mode == "fixed":
-            return self.span_ds
-        return None  # Auto = use timebase setting.
+            return self.span_ds, self.span_n_samples
+        if self._auto_ds is not None:
+            return self._auto_ds, 10000
+        return None, None
 
     def _on_clear(self):
         self._avg_accum.clear()
@@ -208,6 +215,18 @@ class FFTPlot:
         if not self._x_fitted:
             dpg.fit_axis_data("fft_x_axis")
             self._x_fitted = True
+
+        # Auto-span: detect fundamental and set span to ~20x fundamental.
+        if self.span_mode == "auto" and waveform is not None and all_peaks:
+            fund_freq = all_peaks[0][0]
+            if fund_freq > 0:
+                target_span = fund_freq * 20
+                target_span = max(target_span, 5e3)  # At least 5kHz span.
+                required_rate = target_span * 2
+                auto_ds = max(1, int(1e9 / required_rate))
+                if self._auto_ds != auto_ds:
+                    self._auto_ds = auto_ds
+                    self._x_fitted = False
 
         # Show span info.
         if waveform is not None:
