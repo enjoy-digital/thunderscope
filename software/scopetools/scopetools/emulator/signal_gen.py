@@ -186,5 +186,81 @@ class SignalGenerator:
             peak = np.max(np.abs(signal)) if np.max(np.abs(signal)) > 0 else 1
             return amp * signal / peak + offset
 
+        elif sig_type == "nrz":
+            # Random NRZ (Non-Return-to-Zero) data pattern.
+            # freq = bit rate, each bit is one period of the bit clock.
+            # Generates random 0/1 bits with configurable rise/fall time.
+            if freq <= 0:
+                return np.full_like(t, offset)
+            bit_period = 1.0 / freq
+            rise_time = config.get("rise_time", bit_period * 0.15)
+            # Generate random bits (seeded by channel for reproducibility across captures).
+            n_bits = int(np.ceil((t[-1] - t[0]) / bit_period)) + 2
+            seed = config.get("seed", 42)
+            rng = np.random.RandomState(seed)
+            bits = rng.randint(0, 2, size=n_bits)
+            # Map time to bit index and build signal.
+            bit_idx = ((t - t[0]) / bit_period).astype(int)
+            bit_idx = np.clip(bit_idx, 0, len(bits) - 1)
+            target = bits[bit_idx].astype(np.float64) * 2.0 - 1.0  # Map 0/1 to -1/+1.
+            # Apply rise/fall time with exponential smoothing.
+            signal = _apply_rise_fall(target, t, rise_time)
+            return amp * signal + offset
+
+        elif sig_type == "prbs":
+            # PRBS (Pseudo-Random Bit Sequence) using LFSR.
+            # freq = bit rate. More deterministic than nrz.
+            if freq <= 0:
+                return np.full_like(t, offset)
+            bit_period = 1.0 / freq
+            rise_time = config.get("rise_time", bit_period * 0.15)
+            prbs_order = config.get("prbs_order", 7)  # PRBS-7 default.
+            # Generate PRBS bits.
+            n_bits = int(np.ceil((t[-1] - t[0]) / bit_period)) + 2
+            bits = _generate_prbs(n_bits, order=prbs_order)
+            bit_idx = ((t - t[0]) / bit_period).astype(int)
+            bit_idx = np.clip(bit_idx, 0, len(bits) - 1)
+            target = bits[bit_idx].astype(np.float64) * 2.0 - 1.0
+            signal = _apply_rise_fall(target, t, rise_time)
+            return amp * signal + offset
+
         else:
             raise ValueError(f"Unknown signal type: {sig_type!r}")
+
+
+def _apply_rise_fall(target, t, rise_time):
+    """Apply exponential rise/fall smoothing to a digital signal."""
+    if rise_time <= 0 or len(t) < 2:
+        return target.copy()
+    dt = t[1] - t[0]  # Sample period.
+    # Number of samples in the rise time.
+    samples_per_rise = max(1, rise_time / dt)
+    alpha = min(1.0, 2.0 / samples_per_rise)
+    signal = np.empty_like(target)
+    signal[0] = target[0]
+    for i in range(1, len(signal)):
+        signal[i] = signal[i - 1] + alpha * (target[i] - signal[i - 1])
+    return signal
+
+
+def _generate_prbs(n_bits, order=7):
+    """Generate PRBS sequence using LFSR."""
+    # Feedback taps for common PRBS orders.
+    taps = {
+        7:  [7, 6],       # PRBS-7:  x^7 + x^6 + 1
+        9:  [9, 5],       # PRBS-9:  x^9 + x^5 + 1
+        11: [11, 9],      # PRBS-11: x^11 + x^9 + 1
+        15: [15, 14],     # PRBS-15: x^15 + x^14 + 1
+        23: [23, 18],     # PRBS-23: x^23 + x^18 + 1
+        31: [31, 28],     # PRBS-31: x^31 + x^28 + 1
+    }
+    tap_list = taps.get(order, [order, order - 1])
+    state = (1 << order) - 1  # All ones initial state.
+    bits = np.zeros(n_bits, dtype=np.int8)
+    for i in range(n_bits):
+        bits[i] = state & 1
+        feedback = 0
+        for tap in tap_list:
+            feedback ^= (state >> (tap - 1)) & 1
+        state = ((state >> 1) | (feedback << (order - 1))) & ((1 << order) - 1)
+    return bits

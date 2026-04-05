@@ -13,7 +13,7 @@ from scopetools.core.signal_library import get_library_names, get_library_entry,
 # Signal Generator Panel ---------------------------------------------------------------------------
 
 SIGNAL_TYPES = ["sine", "square", "triangle", "sawtooth", "noise", "dc",
-                "am", "fm", "chirp", "pulse", "multitone"]
+                "am", "fm", "chirp", "pulse", "multitone", "nrz", "prbs"]
 
 CHANNEL_COLORS = {
     0: (255, 255, 0,   255),
