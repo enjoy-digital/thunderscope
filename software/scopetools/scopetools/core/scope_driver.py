@@ -1,0 +1,286 @@
+#!/usr/bin/env python3
+
+#
+# This file is part of 360nosc0pe/scope project.
+#
+# Copyright (c) 2021-2025 Florent Kermarrec <florent@enjoy-digital.fr>
+# SPDX-License-Identifier: BSD-2-Clause
+
+import sys
+import os
+import time
+
+import numpy as np
+
+from scopetools.core.waveform import Waveform, ChannelInfo
+
+# Ensure peripherals/ is importable.
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
+
+from peripherals.spi         import SPIDriver
+from peripherals.adf4360_pll import ADF4360PLLDriver
+from peripherals.had1511_adc import HAD1511ADCDriver, HAD1511DMADriver
+from peripherals.offset_dac  import OffsetDACDriver
+from peripherals.frontend    import FrontendDriver
+from peripherals.trigger     import TriggerDriver
+from peripherals.dma_upload  import DMAUploadDriver
+from peripherals.frontpanel  import FP_LEDS
+
+# Scope Driver -------------------------------------------------------------------------------------
+
+class ScopeDriver:
+    """Unified high-level driver for the 360nosc0pe oscilloscope.
+
+    Wraps all peripheral drivers behind a simple API. Works with both
+    real hardware (via LiteX RemoteClient) and the emulator (MockBus).
+    """
+    DMA_BASES = {0: 0x0000_0000, 1: 0x0400_0000}
+
+    def __init__(self, bus):
+        self.bus = bus
+        self.spi = SPIDriver(bus)
+        self.pll = ADF4360PLLDriver(bus, self.spi)
+        self.adcs = {i: HAD1511ADCDriver(bus, self.spi, n=i) for i in range(2)}
+        self.dmas = {i: HAD1511DMADriver(bus, n=i) for i in range(2)}
+        self.offsetdac = OffsetDACDriver(bus, self.spi)
+        self.frontend = FrontendDriver(bus, self.spi, self.offsetdac, self.adcs)
+        self.trigger = TriggerDriver(bus)
+        self.upload = DMAUploadDriver(bus)
+        self._channel_info = {}
+        self._initialized = False
+
+    # Initialization -------------------------------------------------------------------------------
+
+    def init(self):
+        """Full hardware initialization sequence."""
+        print("Initializing scope...")
+
+        # PLL.
+        print("- ADF4360 PLL Init...")
+        self.pll.init()
+
+        # OffsetDAC.
+        print("- OffsetDAC Init...")
+        self.offsetdac.init()
+
+        # Trigger.
+        self.trigger.reset()
+
+        self._initialized = True
+        print("Scope initialized.")
+
+    # Channel Configuration ------------------------------------------------------------------------
+
+    def configure_channel(self, ch, range_v=10.0, coupling="dc", bwl="full", center=False):
+        """Configure a scope channel.
+
+        Args:
+            ch:       Channel index (0-3).
+            range_v:  Full-scale voltage range (e.g. 10.0 for +/-5V).
+            coupling: "dc" or "ac".
+            bwl:      "full" or "20mhz".
+            center:   If True, auto-center using offset DAC.
+
+        Returns:
+            ChannelInfo for the configured channel.
+        """
+        assert 0 <= ch <= 3
+
+        # ADC Init.
+        adc = self.adcs[ch // 2]
+        adc.reset()
+        adc.data_mode(n=[ch])
+
+        # DMA Init.
+        self.dmas[ch // 2].reset()
+
+        # AFE.
+        self.frontend.set_coupling(ch, coupling)
+        self.frontend.set_bwl(ch, bwl)
+        resolution = self.frontend.set_range(ch, range_v)
+
+        if center:
+            self.frontend.center(ch)
+
+        info = ChannelInfo(
+            index=ch,
+            coupling=coupling,
+            range_v=range_v,
+            resolution=resolution,
+            bwl=bwl,
+        )
+        self._channel_info[ch] = info
+        return info
+
+    def configure_channels(self, channels, range_v=10.0, coupling="dc", bwl="full", center=False):
+        """Configure multiple channels at once.
+
+        Args:
+            channels: List of channel indices (e.g. [0, 1]).
+        """
+        n_channels = len(channels)
+
+        for ch in channels:
+            adc = self.adcs[ch // 2]
+            adc.reset()
+            adc.data_mode(n={1: [ch], 2: [0, 1], 4: [0, 1]}[n_channels])
+            self.dmas[ch // 2].reset()
+            self.frontend.set_coupling(ch, coupling)
+            self.frontend.set_bwl(ch, bwl)
+            resolution = self.frontend.set_range(ch, range_v)
+            if center:
+                self.frontend.center(ch)
+            self._channel_info[ch] = ChannelInfo(
+                index=ch,
+                coupling=coupling,
+                range_v=range_v,
+                resolution=resolution,
+                bwl=bwl,
+            )
+
+    # Capture --------------------------------------------------------------------------------------
+
+    def capture(self, channels, n_samples, downsampling=1):
+        """Single-shot capture returning a Waveform.
+
+        Args:
+            channels:     List of channel indices (e.g. [0] or [0, 1]).
+            n_samples:    Number of samples per channel.
+            downsampling: Downsampling ratio (1 = full rate).
+
+        Returns:
+            Waveform object with captured data.
+        """
+        from scopetools.emulator.mock_bus import MockBus
+        if isinstance(self.bus, MockBus):
+            return self._capture_emulated(channels, n_samples, downsampling)
+        return self._capture_hardware(channels, n_samples, downsampling)
+
+    def _capture_hardware(self, channels, n_samples, downsampling=1):
+        """Capture from real hardware via DMA + UDP upload."""
+        n_channels = len(channels)
+
+        # Set downsampling.
+        for ch in channels:
+            if ch % 2 == 0:
+                self.adcs[ch // 2].downsampling.write(downsampling)
+
+        # Get sample rate.
+        sample_rate = self.adcs[channels[0] // 2].get_samplerate() / n_channels
+
+        # Start DMAs.
+        dma_length = 2 * n_channels * n_samples
+        for ch in channels:
+            if ch % 2 == 0:
+                self.dmas[ch // 2].start(
+                    base=self.DMA_BASES[ch // 2],
+                    length=dma_length,
+                )
+
+        # Trigger and wait.
+        self.trigger.enable()
+        for ch in channels:
+            if ch % 2 == 0:
+                self.dmas[ch // 2].wait()
+
+        # Upload data from DRAM.
+        upload = DMAUploadDriver(self.bus)
+        raw_data = {}
+        for n_adc in set(ch // 2 for ch in channels):
+            adc_dump = upload.run(
+                base=self.DMA_BASES[n_adc],
+                length=2 * n_samples,
+            )
+            # De-interleave channels within each ADC.
+            if len(adc_dump) > min(n_channels, 2) * n_samples:
+                adc_dump = adc_dump[:min(n_channels, 2) * n_samples]
+            for m in range(min(n_channels, 2)):
+                offset = 4 * m
+                ch_data = []
+                while (offset + 4) <= len(adc_dump):
+                    ch_data += adc_dump[offset:offset + 4]
+                    offset += 8
+                ch_idx = n_adc * 2 + m
+                if ch_idx in channels:
+                    raw_data[ch_idx] = np.array(ch_data[:n_samples], dtype=np.uint8)
+
+        # Build channel info for any channels not yet configured.
+        ch_infos = {}
+        for ch in channels:
+            ch_infos[ch] = self._channel_info.get(ch, ChannelInfo(index=ch))
+
+        return Waveform(
+            channels=ch_infos,
+            raw_data=raw_data,
+            sample_rate=sample_rate,
+        )
+
+    def _capture_emulated(self, channels, n_samples, downsampling=1):
+        """Generate synthetic waveform data (demo/emulator mode)."""
+        effective_rate = 1e9 / max(downsampling, 1)
+        raw_data = {}
+        ch_infos = {}
+
+        for ch in channels:
+            info = self._channel_info.get(ch, ChannelInfo(index=ch))
+            ch_infos[ch] = info
+            raw_data[ch] = self.bus.generate(ch, n_samples, effective_rate)
+
+        return Waveform(
+            channels=ch_infos,
+            raw_data=raw_data,
+            sample_rate=effective_rate,
+        )
+
+    def capture_continuous(self, channels, n_samples, downsampling=1):
+        """Generator yielding Waveform objects for continuous acquisition."""
+        while True:
+            yield self.capture(channels, n_samples, downsampling)
+
+    # LEDs -----------------------------------------------------------------------------------------
+
+    def set_channel_leds(self, channels):
+        """Light up the front-panel LEDs for the active channels."""
+        leds = 0
+        for ch in channels:
+            leds |= FP_LEDS[f"CHANNEL_{ch + 1:d}"].value
+        leds |= FP_LEDS["TRIGGER_AUTO"].value
+        leds |= FP_LEDS["RUN_STOP_GREEN"].value
+        self.bus.regs.fpleds_value.write(leds)
+
+    # Statistics -----------------------------------------------------------------------------------
+
+    def get_statistics(self, ch):
+        """Get ADC statistics for a channel."""
+        adc = self.adcs[ch // 2]
+        adc_min, adc_max = adc.get_range(n=ch % 2)
+        sample_rate = adc.get_samplerate()
+        return {
+            "min": adc_min,
+            "max": adc_max,
+            "dynamic": abs(adc_max - adc_min),
+            "sample_rate": sample_rate,
+        }
+
+
+# Bus Creation -------------------------------------------------------------------------------------
+
+def create_bus(mode="hardware", **kwargs):
+    """Factory to create a bus connection.
+
+    Args:
+        mode: "hardware" for real LiteX RemoteClient, "demo" for MockBus emulator.
+        **kwargs: Passed to the bus constructor.
+            For hardware: ip (str), port (int).
+            For demo: signal_configs (dict).
+
+    Returns:
+        A bus object compatible with ScopeDriver.
+    """
+    if mode == "demo":
+        from scopetools.emulator.mock_bus import MockBus
+        return MockBus(**kwargs)
+    else:
+        from litex import RemoteClient
+        port = kwargs.get("port", 1234)
+        return RemoteClient(port=port)
