@@ -31,7 +31,7 @@ class FFTPlot:
         self._peak_alpha = 0.15  # Peak smoothing factor.
         # Trace smoothing: exponential moving average on displayed FFT.
         self._trace_smooth = {}  # {ch: smoothed mag_db array}
-        self._trace_alpha = 0.3  # Trace smoothing (0=frozen, 1=instant).
+        self._trace_alpha = 0.08  # Trace smoothing (lower=smoother, 0=frozen, 1=instant).
 
     def create(self, height=520):
         with dpg.group():
@@ -152,12 +152,27 @@ class FFTPlot:
         dpg.fit_axis_data("fft_y_axis")
 
     def _smooth_trace(self, ch, mag_db):
-        """Apply lightweight exponential smoothing to the FFT trace."""
+        """Exponential smoothing on the FFT trace to eliminate flicker.
+
+        Uses a slow alpha so the trace converges over ~15-20 frames,
+        giving a stable spectrum display like a real spectrum analyzer.
+        """
         alpha = self._trace_alpha
         if ch not in self._trace_smooth or len(self._trace_smooth[ch]) != len(mag_db):
+            # First frame or size changed: initialize with current data.
             self._trace_smooth[ch] = mag_db.copy()
         else:
-            self._trace_smooth[ch] = self._trace_smooth[ch] * (1 - alpha) + mag_db * alpha
+            # Blend: keep (1-alpha) of old + alpha of new.
+            # Use max() blending for peaks (prevents peaks from being averaged down).
+            blended = self._trace_smooth[ch] * (1 - alpha) + mag_db * alpha
+            # Keep the higher of blended vs new for strong spectral peaks,
+            # but use blended for the noise floor.
+            peak_mask = mag_db > self._trace_smooth[ch]
+            fast_alpha = min(alpha * 3, 1.0)  # Peaks rise faster than they fall.
+            self._trace_smooth[ch] = np.where(
+                peak_mask,
+                self._trace_smooth[ch] * (1 - fast_alpha) + mag_db * fast_alpha,
+                blended)
         return self._trace_smooth[ch]
 
     def _apply_averaging(self, ch, mag_db):
