@@ -27,12 +27,15 @@ class FFTPlot:
         self._freq_scale = 1e-3
         self._freq_unit = "kHz"
         # Smoothed peak tracking.
-        self._smooth_peaks = []  # List of (freq_hz, mag_db) smoothed.
-        self._peak_alpha = 0.15  # Peak smoothing factor.
-        # Trace averaging: accumulate last N FFT frames for stable display.
-        self._trace_accum = {}   # {ch: list of mag_db arrays}
-        self._trace_depth = 16   # Number of frames to average.
-        self._x_fitted = False   # Only auto-fit X axis once.
+        self._smooth_peaks = []
+        self._peak_alpha = 0.15
+        # Trace averaging.
+        self._trace_accum = {}
+        self._trace_depth = 16
+        self._x_fitted = False
+        # Span control: override downsampling for FFT capture.
+        self.span_mode = "auto"  # "auto" = follow timebase, or explicit span.
+        self.span_ds = 1         # Downsampling override for FFT capture.
 
     def create(self, height=520):
         with dpg.group():
@@ -56,8 +59,21 @@ class FFTPlot:
                 b = dpg.add_button(label="Clear", callback=self._on_clear, width=50)
                 with dpg.tooltip(b): dpg.add_text("Clear averaging/peak hold buffer")
 
-                dpg.add_spacer(width=15)
-                # Peak markers readout.
+                dpg.add_spacer(width=10)
+                dpg.add_text("Span:")
+                s = dpg.add_combo(
+                    ["Auto", "500 MHz", "100 MHz", "50 MHz", "10 MHz",
+                     "5 MHz", "1 MHz", "500 kHz", "100 kHz"],
+                    default_value="Auto", tag="fft_span",
+                    callback=self._on_span, width=90)
+                with dpg.tooltip(s):
+                    dpg.add_text("Frequency span (max frequency displayed).\n"
+                                 "Auto = follows timebase.\n"
+                                 "Fixed span = captures at the required sample rate.")
+
+                dpg.add_spacer(width=10)
+                dpg.add_text("", tag="fft_span_info", color=(140, 140, 140))
+                dpg.add_spacer(width=10)
                 dpg.add_text("", tag="fft_peaks_text", color=(255, 200, 80))
 
             # Plot theme.
@@ -96,6 +112,38 @@ class FFTPlot:
         mode_map = {"None": "none", "RMS Avg": "rms", "Peak Hold": "peak_hold"}
         self.avg_mode = mode_map.get(value, "none")
         self._on_clear()
+
+    SPAN_MAP = {
+        "Auto": 0,
+        "500 MHz": 500e6,
+        "100 MHz": 100e6,
+        "50 MHz": 50e6,
+        "10 MHz": 10e6,
+        "5 MHz": 5e6,
+        "1 MHz": 1e6,
+        "500 kHz": 500e3,
+        "100 kHz": 100e3,
+    }
+
+    def _on_span(self, sender, value):
+        span_hz = self.SPAN_MAP.get(value, 0)
+        if span_hz == 0:
+            self.span_mode = "auto"
+            self.span_ds = 1
+        else:
+            self.span_mode = "fixed"
+            # Required sample rate = 2 * span (Nyquist).
+            required_rate = span_hz * 2
+            # Downsampling from 1GHz base.
+            self.span_ds = max(1, int(1e9 / required_rate))
+        self._on_clear()
+        self._x_fitted = False
+
+    def get_preferred_downsampling(self):
+        """Return the downsampling the app should use when FFT tab is active."""
+        if self.span_mode == "fixed":
+            return self.span_ds
+        return None  # Auto = use timebase setting.
 
     def _on_clear(self):
         self._avg_accum.clear()
@@ -150,17 +198,32 @@ class FFTPlot:
         # Update peak markers.
         self._update_peak_markers(all_peaks)
 
-        # Lock Y axis to a fixed range (like a real spectrum analyzer).
-        # Signal peaks are typically 0 to -20dB, noise floor -60 to -100dB.
+        # Lock Y axis to a fixed range.
         try:
             dpg.set_axis_limits("fft_y_axis", -100, 10)
         except Exception:
             pass
 
-        # Only fit X axis on first update, then lock.
+        # X axis: fit once then lock, unless span changed.
         if not self._x_fitted:
             dpg.fit_axis_data("fft_x_axis")
             self._x_fitted = True
+
+        # Show span info.
+        if waveform is not None:
+            nyquist = waveform.sample_rate / 2
+            if nyquist >= 1e6:
+                span_str = f"Span: 0 - {nyquist/1e6:.1f} MHz"
+            elif nyquist >= 1e3:
+                span_str = f"Span: 0 - {nyquist/1e3:.1f} kHz"
+            else:
+                span_str = f"Span: 0 - {nyquist:.0f} Hz"
+            res = waveform.sample_rate / waveform.n_samples
+            if res >= 1e3:
+                span_str += f"  (res: {res/1e3:.1f} kHz)"
+            else:
+                span_str += f"  (res: {res:.0f} Hz)"
+            dpg.set_value("fft_span_info", span_str)
 
     def _smooth_trace(self, ch, mag_db):
         """Average the last N FFT frames for a stable display.
