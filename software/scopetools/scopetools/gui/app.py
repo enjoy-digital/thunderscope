@@ -37,6 +37,7 @@ from scopetools.gui.spectral_panel import SpectralPanel
 from scopetools.gui.test_panel import TestPanel
 from scopetools.gui.anomaly_panel import AnomalyPanel
 from scopetools.gui.library_panel import LibraryPanel
+from scopetools.gui.siggen_panel import SigGenPanel
 
 # Scope GUI Application ---------------------------------------------------------------------------
 
@@ -192,6 +193,11 @@ class ScopeApp:
                 with dpg.tab(label=" Zoom "):
                     self.zoom_plot = ZoomPlot(CHANNEL_COLORS)
                     self.zoom_plot.create(overview_h=160, detail_h=310)
+
+            # =================== SIGNAL GENERATOR (demo mode only) ===================
+            if self._is_demo:
+                self.siggen_panel = SigGenPanel(self.scope)
+                self.siggen_panel.create()
 
             # =================== CHANNEL PANELS (always visible) ===================
             with dpg.group(horizontal=True):
