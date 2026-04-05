@@ -15,8 +15,8 @@ MAX_DISPLAY_POINTS = 2000
 PERSISTENCE_DEPTH  = 8
 
 class WaveformPlot:
-    """DearPyGui waveform plot widget with multi-channel overlay,
-    math channel, cursors, and persistence support."""
+    """Professional-grade waveform plot with scope graticule, cursors,
+    trigger level indicator, ground markers, and persistence."""
     def __init__(self, channel_colors):
         self.channel_colors = channel_colors
         self.series_tags = {}
@@ -24,19 +24,32 @@ class WaveformPlot:
         self.persistence = False
         self._first_update = True
         self._history = {ch: [] for ch in range(4)}
+        self._trigger_level = 0.0
 
     def create(self, height=520):
-        """Create the plot widget."""
-        with dpg.plot(label="Waveform", tag="waveform_plot",
-                      height=height, width=-1, anti_aliased=True):
-            self.x_axis = dpg.add_plot_axis(dpg.mvXAxis, label="Time (us)", tag="x_axis")
-            self.y_axis = dpg.add_plot_axis(dpg.mvYAxis, label="Voltage (V)", tag="y_axis")
+        """Create the plot widget with scope-style appearance."""
 
-            # Persistence series (rendered behind current traces).
+        # Custom plot theme: dark background, subtle grid.
+        with dpg.theme() as plot_theme:
+            with dpg.theme_component(dpg.mvPlot):
+                dpg.add_theme_color(dpg.mvPlotCol_PlotBg,     (8, 8, 12),      category=dpg.mvThemeCat_Plots)
+                dpg.add_theme_color(dpg.mvPlotCol_PlotBorder, (50, 50, 70),    category=dpg.mvThemeCat_Plots)
+                dpg.add_theme_color(dpg.mvPlotCol_FrameBg,    (8, 8, 12),      category=dpg.mvThemeCat_Plots)
+                dpg.add_theme_color(dpg.mvPlotCol_LegendBg,   (20, 20, 30, 200), category=dpg.mvThemeCat_Plots)
+                dpg.add_theme_color(dpg.mvPlotCol_LegendText, (180, 180, 180), category=dpg.mvThemeCat_Plots)
+
+        with dpg.plot(label="", tag="waveform_plot",
+                      height=height, width=-1, anti_aliased=True, no_title=True):
+            dpg.bind_item_theme("waveform_plot", plot_theme)
+
+            self.x_axis = dpg.add_plot_axis(dpg.mvXAxis, label="", tag="x_axis")
+            self.y_axis = dpg.add_plot_axis(dpg.mvYAxis, label="", tag="y_axis")
+
+            # --- Persistence series (behind everything) ---
             for ch in range(4):
                 color = self.channel_colors[ch]
                 for p in range(PERSISTENCE_DEPTH):
-                    alpha = max(15, 150 - p * 18)
+                    alpha = max(12, 120 - p * 14)
                     tag = f"persist_ch{ch}_{p}"
                     dpg.add_line_series([], [], parent=self.y_axis, tag=tag)
                     with dpg.theme() as theme:
@@ -46,7 +59,27 @@ class WaveformPlot:
                                 category=dpg.mvThemeCat_Plots)
                     dpg.bind_item_theme(tag, theme)
 
-            # Current channel series.
+            # --- Reference waveform series ---
+            for ref_n in (1, 2):
+                tag = f"series_ref{ref_n}"
+                dpg.add_line_series([], [], label=f"Ref{ref_n}", parent=self.y_axis, tag=tag)
+                with dpg.theme() as theme:
+                    with dpg.theme_component(dpg.mvLineSeries):
+                        dpg.add_theme_color(dpg.mvPlotCol_Line,
+                            (160, 160, 160, 80), category=dpg.mvThemeCat_Plots)
+                dpg.bind_item_theme(tag, theme)
+
+            # --- Mask bounds ---
+            for bound in ("upper", "lower"):
+                tag = f"series_mask_{bound}"
+                dpg.add_line_series([], [], parent=self.y_axis, tag=tag)
+                color = (255, 60, 60, 50) if bound == "upper" else (60, 60, 255, 50)
+                with dpg.theme() as theme:
+                    with dpg.theme_component(dpg.mvLineSeries):
+                        dpg.add_theme_color(dpg.mvPlotCol_Line, color, category=dpg.mvThemeCat_Plots)
+                dpg.bind_item_theme(tag, theme)
+
+            # --- Current channel series (main waveforms) ---
             for ch in range(4):
                 color = self.channel_colors[ch]
                 tag = f"series_ch{ch}"
@@ -54,60 +87,91 @@ class WaveformPlot:
                 with dpg.theme() as theme:
                     with dpg.theme_component(dpg.mvLineSeries):
                         dpg.add_theme_color(dpg.mvPlotCol_Line, color, category=dpg.mvThemeCat_Plots)
+                        dpg.add_theme_style(dpg.mvPlotStyleVar_LineWeight, 1.5, category=dpg.mvThemeCat_Plots)
                 dpg.bind_item_theme(tag, theme)
                 self.series_tags[ch] = tag
 
-            # Math channel series (white, dashed via thicker line).
+            # --- Math channel series ---
             dpg.add_line_series([], [], label="Math", parent=self.y_axis, tag="series_math")
             with dpg.theme() as theme:
                 with dpg.theme_component(dpg.mvLineSeries):
                     dpg.add_theme_color(dpg.mvPlotCol_Line,
-                        (255, 255, 255, 200), category=dpg.mvThemeCat_Plots)
+                        (255, 255, 255, 180), category=dpg.mvThemeCat_Plots)
             dpg.bind_item_theme("series_math", theme)
 
-            # Reference waveform series (2 refs, dashed-style dimmer).
-            for ref_n in (1, 2):
-                tag = f"series_ref{ref_n}"
-                dpg.add_line_series([], [], label=f"Ref{ref_n}", parent=self.y_axis, tag=tag)
-                with dpg.theme() as theme:
-                    with dpg.theme_component(dpg.mvLineSeries):
-                        dpg.add_theme_color(dpg.mvPlotCol_Line,
-                            (180, 180, 180, 100), category=dpg.mvThemeCat_Plots)
-                dpg.bind_item_theme(tag, theme)
+            # --- Trigger level indicator (horizontal drag line) ---
+            dpg.add_drag_line(label="Trig", tag="trigger_level_line",
+                              color=(255, 60, 60, 120), default_value=0,
+                              vertical=False)
 
-            # Mask bounds (upper/lower shaded area via line series).
-            for bound in ("upper", "lower"):
-                tag = f"series_mask_{bound}"
-                dpg.add_line_series([], [], label=f"Mask {bound}", parent=self.y_axis, tag=tag)
-                color = (255, 80, 80, 60) if bound == "upper" else (80, 80, 255, 60)
-                with dpg.theme() as theme:
-                    with dpg.theme_component(dpg.mvLineSeries):
-                        dpg.add_theme_color(dpg.mvPlotCol_Line, color, category=dpg.mvThemeCat_Plots)
-                dpg.bind_item_theme(tag, theme)
-
-            # Vertical cursors.
-            dpg.add_drag_line(label="Cursor A", tag="cursor_a",
-                              color=(255, 100, 100, 180), default_value=0,
+            # --- Vertical cursors ---
+            dpg.add_drag_line(label="T1", tag="cursor_a",
+                              color=(255, 130, 80, 160), default_value=0,
                               callback=self._on_cursor_moved)
-            dpg.add_drag_line(label="Cursor B", tag="cursor_b",
-                              color=(100, 100, 255, 180), default_value=0,
+            dpg.add_drag_line(label="T2", tag="cursor_b",
+                              color=(80, 130, 255, 160), default_value=0,
                               callback=self._on_cursor_moved)
 
-            # Horizontal cursors.
-            dpg.add_drag_line(label="H-Cursor A", tag="hcursor_a",
-                              color=(255, 100, 100, 120), default_value=0,
-                              vertical=False,
-                              callback=self._on_cursor_moved)
-            dpg.add_drag_line(label="H-Cursor B", tag="hcursor_b",
-                              color=(100, 100, 255, 120), default_value=0,
-                              vertical=False,
-                              callback=self._on_cursor_moved)
+            # --- Horizontal cursors ---
+            dpg.add_drag_line(label="V1", tag="hcursor_a",
+                              color=(255, 130, 80, 100), default_value=0,
+                              vertical=False, callback=self._on_cursor_moved)
+            dpg.add_drag_line(label="V2", tag="hcursor_b",
+                              color=(80, 130, 255, 100), default_value=0,
+                              vertical=False, callback=self._on_cursor_moved)
 
-        # Cursor readout below the plot.
-        dpg.add_text("Cursors: dT=---  dV=---", tag="cursor_readout", color=(180, 180, 180))
+            # --- Plot annotations for ground markers ---
+            for ch in range(4):
+                color = self.channel_colors[ch]
+                tag = f"ground_marker_ch{ch}"
+                dpg.add_plot_annotation(label=f"CH{ch+1} GND", tag=tag,
+                                        default_value=(0, 0), offset=(5, 0),
+                                        color=color, clamped=True)
+
+        # --- Info bar below plot ---
+        with dpg.group(horizontal=True, tag="info_bar"):
+            for ch in range(4):
+                dpg.add_text(f"CH{ch+1}: ---", tag=f"info_ch{ch}",
+                             color=self.channel_colors[ch])
+                dpg.add_text("  ", color=(40, 40, 40))
+            dpg.add_text("|", color=(50, 50, 60))
+            dpg.add_text(" Time: ---", tag="info_timebase", color=(160, 160, 160))
+            dpg.add_text("  ", color=(40, 40, 40))
+            dpg.add_text("Trig: ---", tag="info_trigger", color=(255, 130, 80))
+
+        # --- Cursor readout ---
+        dpg.add_text("Cursors: dT=---  dV=---", tag="cursor_readout", color=(140, 140, 140))
+
+    def set_trigger_level(self, level_v):
+        """Update the trigger level indicator on the plot."""
+        self._trigger_level = level_v
+        try:
+            dpg.set_value("trigger_level_line", level_v)
+        except Exception:
+            pass
+
+    def update_info_bar(self, channel_panels, timebase_str, trigger_str):
+        """Update the info bar below the plot with current settings."""
+        for ch in range(4):
+            panel = channel_panels.get(ch)
+            if panel and panel.enabled:
+                # V/div display.
+                range_v = panel.range_v
+                v_div = range_v / 8.0
+                if v_div >= 1.0:
+                    v_str = f"{v_div:.1f}V"
+                else:
+                    v_str = f"{v_div*1e3:.0f}mV"
+                coupling = panel.coupling.upper()
+                dpg.set_value(f"info_ch{ch}",
+                    f"CH{ch+1}: {v_str}/div {coupling}")
+            else:
+                dpg.set_value(f"info_ch{ch}", f"CH{ch+1}: OFF")
+
+        dpg.set_value("info_timebase", f" Time: {timebase_str}")
+        dpg.set_value("info_trigger", f"Trig: {trigger_str}")
 
     def _on_cursor_moved(self, sender, value):
-        """Update cursor readout when any cursor is dragged."""
         try:
             a = dpg.get_value("cursor_a")
             b = dpg.get_value("cursor_b")
@@ -115,9 +179,9 @@ class WaveformPlot:
             hb = dpg.get_value("hcursor_b")
             dt = abs(b - a)
             dv = abs(hb - ha)
-            freq_str = f"  f={1.0/(dt*1e-6):.1f}Hz" if dt > 0 else ""
+            freq_str = f"  1/dT={1.0/(dt*1e-6):.1f}Hz" if dt > 0 else ""
             dpg.set_value("cursor_readout",
-                          f"Cursors: dT={dt:.3f}us{freq_str}  |  dV={dv:.4f}V")
+                f"Cursors:  dT={dt:.3f}us{freq_str}   |   dV={dv:.4f}V")
         except Exception:
             pass
 
@@ -136,13 +200,10 @@ class WaveformPlot:
                 dpg.set_value(f"persist_ch{ch}_{p}", [[], []])
 
     def update(self, waveform, math_data=None):
-        """Update plot data from a Waveform object."""
         if waveform is None:
             return
 
         time_us = waveform.time_axis * 1e6
-
-        # Decimate for display.
         n = len(time_us)
         stride = max(1, n // MAX_DISPLAY_POINTS)
         t_display = time_us[::stride].tolist()
@@ -153,7 +214,13 @@ class WaveformPlot:
                 v_display = waveform.voltage(ch)[::stride].tolist()
                 dpg.set_value(tag, [t_display, v_display])
 
-                # Persistence.
+                # Ground marker: show at channel offset position.
+                offset = waveform.channels[ch].offset_v if ch in waveform.channels else 0
+                try:
+                    dpg.set_value(f"ground_marker_ch{ch}", (t_display[0] if t_display else 0, offset))
+                except Exception:
+                    pass
+
                 if self.persistence:
                     self._history[ch].insert(0, v_display)
                     if len(self._history[ch]) > PERSISTENCE_DEPTH:
@@ -163,55 +230,37 @@ class WaveformPlot:
             else:
                 dpg.set_value(tag, [[], []])
 
-        # Math channel.
         if math_data is not None:
             m_display = math_data[::stride].tolist()
             dpg.set_value("series_math", [t_display[:len(m_display)], m_display])
         else:
             dpg.set_value("series_math", [[], []])
 
-        # Auto-fit axes.
         if self.auto_fit or self._first_update:
             dpg.fit_axis_data("x_axis")
             dpg.fit_axis_data("y_axis")
             self._first_update = False
 
     def update_references(self, refs):
-        """Update reference waveform overlay.
-
-        Args:
-            refs: Dict {ref_num: Waveform} from ReferencePanel.get_visible_refs().
-        """
         for ref_n in (1, 2):
             tag = f"series_ref{ref_n}"
             if ref_n in refs:
                 wf = refs[ref_n]
                 time_us = wf.time_axis * 1e6
                 stride = max(1, len(time_us) // MAX_DISPLAY_POINTS)
-                # Show first channel.
                 ch = wf.channel_list[0] if wf.channel_list else 0
                 if ch in wf.raw_data:
-                    t = time_us[::stride].tolist()
-                    v = wf.voltage(ch)[::stride].tolist()
-                    dpg.set_value(tag, [t, v])
+                    dpg.set_value(tag, [time_us[::stride].tolist(), wf.voltage(ch)[::stride].tolist()])
                 else:
                     dpg.set_value(tag, [[], []])
             else:
                 dpg.set_value(tag, [[], []])
 
     def update_mask(self, waveform, upper, lower):
-        """Update mask bounds display.
-
-        Args:
-            waveform: Current waveform (for time axis).
-            upper:    Upper bound voltage array, or None.
-            lower:    Lower bound voltage array, or None.
-        """
         if upper is None or lower is None or waveform is None:
             dpg.set_value("series_mask_upper", [[], []])
             dpg.set_value("series_mask_lower", [[], []])
             return
-
         time_us = waveform.time_axis * 1e6
         n = min(len(time_us), len(upper))
         stride = max(1, n // MAX_DISPLAY_POINTS)
