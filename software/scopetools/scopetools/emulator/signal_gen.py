@@ -38,7 +38,7 @@ class SignalGenerator:
                     base = dict(DEFAULT_SIGNAL_CONFIGS.get(0, {}))
                     base.update(overrides)
                     self.signal_configs[ch] = base
-        self._phase = {ch: 0.0 for ch in range(4)}
+        self._time_offset = {ch: 0.0 for ch in range(4)}  # Phase in seconds.
 
     def configure_channel(self, ch, **kwargs):
         """Update signal configuration for a channel."""
@@ -47,7 +47,12 @@ class SignalGenerator:
         self.signal_configs[ch].update(kwargs)
 
     def generate(self, ch, n_samples, sample_rate):
-        """Generate n_samples of synthetic ADC data."""
+        """Generate n_samples of synthetic ADC data.
+
+        If the requested sample_rate is too low to properly represent the
+        signal (< 20x the signal frequency), generates at a higher internal
+        rate and decimates, just like real scope hardware does.
+        """
         config = self.signal_configs.get(ch, DEFAULT_SIGNAL_CONFIGS.get(ch, DEFAULT_SIGNAL_CONFIGS[0]))
         sig_type = config["type"]
         freq     = config["freq"]
@@ -55,13 +60,41 @@ class SignalGenerator:
         offset   = config["offset"]
         noise    = config.get("noise", 0.0)
 
-        t = (np.arange(n_samples) + self._phase.get(ch, 0)) / sample_rate
-        self._phase[ch] = self._phase.get(ch, 0) + n_samples
+        # Compute time axis in seconds (phase tracked in seconds for consistency).
+        duration = n_samples / sample_rate
+        t_start = self._time_offset.get(ch, 0.0)
+        self._time_offset[ch] = t_start + duration
 
-        signal = self._generate_signal(sig_type, t, freq, amp, offset, config)
+        # Ensure adequate sampling: at least 50 samples per signal period.
+        min_rate = freq * 50 if freq > 0 else sample_rate
+        if sample_rate < min_rate:
+            # Generate at higher rate, then decimate with peak preservation.
+            # This mimics real scope hardware: fast ADC -> decimation engine.
+            oversample = int(np.ceil(min_rate / sample_rate))
+            hi_n = n_samples * oversample
+            hi_rate = sample_rate * oversample
+            t = t_start + np.arange(hi_n) / hi_rate
 
-        if noise > 0:
-            signal = signal + noise * np.random.randn(n_samples)
+            signal = self._generate_signal(sig_type, t, freq, amp, offset, config)
+            if noise > 0:
+                signal = signal + noise * np.random.randn(hi_n)
+
+            # Min/max envelope decimation (like scope peak-detect mode):
+            # For each chunk, pick the sample with the largest deviation from center.
+            # This preserves signal amplitude even at very low output rates.
+            chunks = signal[:n_samples * oversample].reshape(n_samples, oversample)
+            chunk_min = np.min(chunks, axis=1)
+            chunk_max = np.max(chunks, axis=1)
+            # Pick min or max depending on which has larger deviation from center.
+            signal = np.where(
+                np.abs(chunk_max) > np.abs(chunk_min),
+                chunk_max, chunk_min)
+        else:
+            t = t_start + np.arange(n_samples) / sample_rate
+
+            signal = self._generate_signal(sig_type, t, freq, amp, offset, config)
+            if noise > 0:
+                signal = signal + noise * np.random.randn(n_samples)
 
         adc_data = np.clip(signal * 127 + 128, 0, 255).astype(np.uint8)
         return adc_data
