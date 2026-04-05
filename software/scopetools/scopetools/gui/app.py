@@ -16,6 +16,8 @@ from scopetools.gui.fft_plot import FFTPlot
 from scopetools.gui.xy_plot import XYPlot
 from scopetools.gui.zoom_plot import ZoomPlot
 from scopetools.gui.histogram_plot import HistogramPlot
+from scopetools.gui.spectrogram_plot import SpectrogramPlot
+from scopetools.gui.eye_diagram import EyeDiagram
 from scopetools.gui.channel_panel import ChannelPanel
 from scopetools.gui.timebase_panel import TimebasePanel
 from scopetools.gui.trigger_panel import TriggerPanel
@@ -167,6 +169,12 @@ class ScopeApp:
                 with dpg.tab(label=" Histogram "):
                     self.histogram_plot = HistogramPlot(CHANNEL_COLORS)
                     self.histogram_plot.create(height=490)
+                with dpg.tab(label=" Spectrogram "):
+                    self.spectrogram_plot = SpectrogramPlot()
+                    self.spectrogram_plot.create(height=490)
+                with dpg.tab(label=" Eye "):
+                    self.eye_diagram = EyeDiagram(CHANNEL_COLORS)
+                    self.eye_diagram.create(height=490)
                 with dpg.tab(label=" Zoom "):
                     self.zoom_plot = ZoomPlot(CHANNEL_COLORS)
                     self.zoom_plot.create(overview_h=160, detail_h=310)
@@ -435,6 +443,8 @@ class ScopeApp:
         self.xy_plot.update(waveform)
         self.zoom_plot.update(waveform)
         self.histogram_plot.update(waveform)
+        self.spectrogram_plot.update(waveform)
+        self.eye_diagram.update(waveform)
         self.measurements_panel.update(waveform)
         self.waveform_plot.update_info_bar(
             self.channel_panels, self._get_timebase_str(), self._get_trigger_str())
@@ -539,6 +549,13 @@ class ScopeApp:
         self._load_session()
         self._on_channel_changed()
         self._on_run()
+
+        # Welcome overlay on first launch.
+        from scopetools.core.presets import SESSION_FILE
+        import os
+        if not os.path.exists(SESSION_FILE):
+            from scopetools.gui.welcome import show_welcome
+            show_welcome()
 
         while dpg.is_dearpygui_running():
             self._update()
