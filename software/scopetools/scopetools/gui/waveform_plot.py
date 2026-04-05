@@ -241,6 +241,16 @@ class WaveformPlot:
             dpg.fit_axis_data("y_axis")
             self._first_update = False
 
+    def set_axis_limits(self, x_max_us=None, y_range_v=None):
+        """Set explicit axis limits (called when time/div or V/div changes)."""
+        try:
+            if x_max_us is not None:
+                dpg.set_axis_limits("x_axis", 0, x_max_us)
+            if y_range_v is not None:
+                dpg.set_axis_limits("y_axis", -y_range_v / 2, y_range_v / 2)
+        except Exception:
+            pass
+
     def update_references(self, refs):
         for ref_n in (1, 2):
             tag = f"series_ref{ref_n}"

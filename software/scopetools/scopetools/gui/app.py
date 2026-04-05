@@ -521,10 +521,20 @@ class ScopeApp:
             p = self.channel_panels[ch]
             info = self.scope.configure_channel(ch, range_v=p.range_v, coupling=p.coupling, bwl=p.bwl)
             info.offset_v = p.offset
+        # Set Y axis to match the first active channel's V/div.
+        if self.active_channels:
+            p = self.channel_panels[self.active_channels[0]]
+            self.waveform_plot.set_axis_limits(y_range_v=p.range_v)
 
     def _on_timebase_changed(self, n_samples, downsampling):
         self.n_samples = n_samples
         self.downsampling = downsampling
+        # Set X axis to the exact configured time window so the change is visible.
+        total_us = self.timebase_panel.time_div * 10 * 1e6
+        try:
+            dpg.set_axis_limits("x_axis", 0, total_us)
+        except Exception:
+            pass
 
     def _get_waveform(self):
         return self.current_waveform
