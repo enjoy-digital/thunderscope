@@ -11,11 +11,12 @@ import dearpygui.dearpygui as dpg
 
 # Spectrogram (Waterfall) Plot --------------------------------------------------------------------
 
-WATERFALL_DEPTH = 100  # Number of FFT frames to display vertically.
-FFT_BINS = 512         # Number of frequency bins.
+WATERFALL_DEPTH = 100
+FFT_SIZE_OPTIONS = [64, 128, 256, 512, 1024, 2048, 4096]
+DEFAULT_FFT_SIZE = 512
 
 class SpectrogramPlot:
-    """Time-frequency spectrogram (waterfall) display.
+    """Time-frequency spectrogram (waterfall) display with configurable FFT size.
 
     Shows FFT magnitude as a color-mapped 2D image where:
         X = frequency, Y = time (capture number), color = magnitude (dB).
@@ -23,9 +24,10 @@ class SpectrogramPlot:
     def __init__(self):
         self.channel = 0
         self.window = "hanning"
-        self._waterfall = None  # 2D array (WATERFALL_DEPTH x FFT_BINS).
+        self.fft_bins = DEFAULT_FFT_SIZE
         self._frame_idx = 0
         self._freq_axis = None
+        self._heatmap_data = np.full((WATERFALL_DEPTH, self.fft_bins), -120.0)
 
     def create(self, height=520):
         with dpg.group():
@@ -33,31 +35,35 @@ class SpectrogramPlot:
                 dpg.add_text("Channel:")
                 dpg.add_combo(["CH1", "CH2", "CH3", "CH4"], default_value="CH1",
                               tag="spectro_ch", callback=self._on_ch, width=60)
-                dpg.add_spacer(width=10)
+                dpg.add_spacer(width=8)
                 dpg.add_text("Window:")
                 dpg.add_combo(["Hanning", "Blackman", "Rectangular"], default_value="Hanning",
                               tag="spectro_window", callback=self._on_window, width=100)
-                dpg.add_spacer(width=10)
-                b = dpg.add_button(label="Clear", callback=self._on_clear)
-                with dpg.tooltip(b): dpg.add_text("Clear spectrogram history")
+                dpg.add_spacer(width=8)
+                dpg.add_text("FFT Size:")
+                c = dpg.add_combo(
+                    [str(s) for s in FFT_SIZE_OPTIONS],
+                    default_value=str(DEFAULT_FFT_SIZE),
+                    tag="spectro_fft_size", callback=self._on_fft_size, width=70)
+                with dpg.tooltip(c):
+                    dpg.add_text("FFT size (more bins = finer frequency resolution, slower)")
+                dpg.add_spacer(width=8)
+                dpg.add_button(label="Clear", callback=self._on_clear)
 
-            # Color scale for the heatmap.
             with dpg.colormap_registry():
-                # Blue -> Cyan -> Green -> Yellow -> Red (thermal).
                 colors = [
-                    [0, 0, 40, 255],      # Dark blue.
-                    [0, 40, 120, 255],     # Blue.
-                    [0, 140, 140, 255],    # Cyan.
-                    [0, 180, 60, 255],     # Green.
-                    [200, 200, 0, 255],    # Yellow.
-                    [255, 80, 0, 255],     # Orange.
-                    [255, 0, 0, 255],      # Red.
+                    [0, 0, 40, 255],
+                    [0, 40, 120, 255],
+                    [0, 140, 140, 255],
+                    [0, 180, 60, 255],
+                    [200, 200, 0, 255],
+                    [255, 80, 0, 255],
+                    [255, 0, 0, 255],
                 ]
                 self._colormap = dpg.add_colormap(colors, qualitative=False, tag="spectro_cmap")
 
             with dpg.plot(label="", tag="spectro_plot",
                           height=height - 30, width=-1, no_title=True):
-                # Theme.
                 with dpg.theme() as theme:
                     with dpg.theme_component(dpg.mvPlot):
                         dpg.add_theme_color(dpg.mvPlotCol_PlotBg, (5, 5, 10),
@@ -69,12 +75,10 @@ class SpectrogramPlot:
                 self.y_axis = dpg.add_plot_axis(dpg.mvYAxis, label="Time (frame #)",
                                                  tag="spectro_y_axis")
 
-                # Heatmap series.
-                self._heatmap_data = np.full((WATERFALL_DEPTH, FFT_BINS), -120.0)
                 dpg.add_heat_series(
                     self._heatmap_data.flatten().tolist(),
                     rows=WATERFALL_DEPTH,
-                    cols=FFT_BINS,
+                    cols=self.fft_bins,
                     scale_min=-100, scale_max=0,
                     label="Spectrogram",
                     parent=self.y_axis,
@@ -92,10 +96,15 @@ class SpectrogramPlot:
     def _on_window(self, sender, value):
         self.window = value.lower()
 
+    def _on_fft_size(self, sender, value):
+        new_size = int(value)
+        if new_size != self.fft_bins:
+            self.fft_bins = new_size
+            self._on_clear()
+
     def _on_clear(self):
-        self._waterfall = None
         self._frame_idx = 0
-        self._heatmap_data = np.full((WATERFALL_DEPTH, FFT_BINS), -120.0)
+        self._heatmap_data = np.full((WATERFALL_DEPTH, self.fft_bins), -120.0)
 
     def update(self, waveform):
         if waveform is None:
@@ -105,23 +114,25 @@ class SpectrogramPlot:
 
         freqs, mag_db = waveform.fft(self.channel, window=self.window)
 
-        # Resample to fixed FFT_BINS.
-        if len(mag_db) > FFT_BINS:
-            indices = np.linspace(0, len(mag_db) - 1, FFT_BINS).astype(int)
+        # Resample to configured fft_bins.
+        if len(mag_db) > self.fft_bins:
+            indices = np.linspace(0, len(mag_db) - 1, self.fft_bins).astype(int)
             mag_row = mag_db[indices]
             freq_row = freqs[indices]
         else:
-            mag_row = np.pad(mag_db, (0, FFT_BINS - len(mag_db)), constant_values=-120)
-            freq_row = np.pad(freqs, (0, FFT_BINS - len(freqs)), constant_values=0)
+            mag_row = np.pad(mag_db, (0, max(0, self.fft_bins - len(mag_db))),
+                             constant_values=-120)
+            freq_row = np.pad(freqs, (0, max(0, self.fft_bins - len(freqs))),
+                              constant_values=0)
 
         self._freq_axis = freq_row
 
-        # Scroll waterfall: shift rows down, add new at top.
+        # Scroll waterfall.
         self._heatmap_data = np.roll(self._heatmap_data, 1, axis=0)
         self._heatmap_data[0, :] = mag_row
         self._frame_idx += 1
 
-        # Update frequency scale.
+        # Frequency scale.
         max_freq = freq_row[-1] if len(freq_row) > 0 else 1
         if max_freq >= 1e6:
             scale, unit = 1e-6, "MHz"
@@ -132,14 +143,13 @@ class SpectrogramPlot:
 
         dpg.configure_item("spectro_x_axis", label=f"Frequency ({unit})")
 
-        # Update heatmap.
         try:
             dpg.configure_item("spectro_heatmap",
                 bounds_min=(0, 0),
                 bounds_max=(max_freq * scale, WATERFALL_DEPTH))
             dpg.set_value("spectro_heatmap",
                 [self._heatmap_data.flatten().tolist(),
-                 WATERFALL_DEPTH, FFT_BINS,
+                 WATERFALL_DEPTH, self.fft_bins,
                  0, 0,
                  max_freq * scale, WATERFALL_DEPTH])
         except Exception:
