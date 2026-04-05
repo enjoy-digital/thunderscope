@@ -138,6 +138,146 @@ class Waveform:
         else:
             raise ValueError(f"Unknown math operation: {op!r}")
 
+    # Extended Measurements --------------------------------------------------------------------
+
+    def measure(self, ch):
+        """Compute all auto-measurements for a channel.
+
+        Returns:
+            Dict of measurement name -> value.
+        """
+        v = self.voltage(ch)
+        n = len(v)
+        if n < 4:
+            return {}
+
+        dt = 1.0 / self.sample_rate
+
+        # Voltage measurements.
+        vmin = float(np.min(v))
+        vmax = float(np.max(v))
+        vpp = vmax - vmin
+        vmean = float(np.mean(v))
+        vrms = float(np.sqrt(np.mean(v ** 2)))
+
+        # Vtop/Vbase (histogram method: top and bottom clusters).
+        hist, bin_edges = np.histogram(v, bins=64)
+        bin_centers = (bin_edges[:-1] + bin_edges[1:]) / 2
+        mid = len(hist) // 2
+        vbase = float(bin_centers[np.argmax(hist[:mid])])
+        vtop = float(bin_centers[mid + np.argmax(hist[mid:])])
+        vamp = vtop - vbase
+
+        # Overshoot / Preshoot (%).
+        overshoot = ((vmax - vtop) / vamp * 100) if vamp > 0 else 0
+        preshoot = ((vbase - vmin) / vamp * 100) if vamp > 0 else 0
+
+        # Time measurements using threshold crossings.
+        mid_level = (vtop + vbase) / 2
+        low_level = vbase + 0.1 * vamp
+        high_level = vtop - 0.1 * vamp
+
+        # Frequency / Period.
+        centered = v - mid_level
+        crossings = np.where(np.diff(np.signbit(centered)))[0]
+        rising_crossings = []
+        for c in crossings:
+            if c + 1 < n and centered[c] < 0 and centered[c + 1] >= 0:
+                rising_crossings.append(c)
+
+        freq = 0.0
+        period = 0.0
+        if len(rising_crossings) >= 2:
+            periods = np.diff(rising_crossings) * dt
+            period = float(np.mean(periods))
+            freq = 1.0 / period if period > 0 else 0
+
+        # Rise time (10% to 90%).
+        rise_time = self._measure_transition_time(v, low_level, high_level, dt, rising=True)
+
+        # Fall time (90% to 10%).
+        fall_time = self._measure_transition_time(v, high_level, low_level, dt, rising=False)
+
+        # Pulse widths and duty cycle.
+        pos_width, neg_width, duty = self._measure_pulse_widths(v, mid_level, dt)
+
+        return {
+            "Vmax":      vmax,
+            "Vmin":      vmin,
+            "Vpp":       vpp,
+            "Vtop":      vtop,
+            "Vbase":     vbase,
+            "Vamp":      vamp,
+            "Vmean":     vmean,
+            "Vrms":      vrms,
+            "Overshoot": overshoot,
+            "Preshoot":  preshoot,
+            "Freq":      freq,
+            "Period":    period,
+            "Rise":      rise_time,
+            "Fall":      fall_time,
+            "+Width":    pos_width,
+            "-Width":    neg_width,
+            "Duty":      duty,
+        }
+
+    @staticmethod
+    def _measure_transition_time(v, level_start, level_end, dt, rising=True):
+        """Measure average transition time between two levels."""
+        n = len(v)
+        times = []
+        i = 0
+        while i < n - 1:
+            if rising:
+                if v[i] <= level_start and v[i + 1] > level_start:
+                    start = i
+                    j = i + 1
+                    while j < n and v[j] < level_end:
+                        j += 1
+                    if j < n:
+                        times.append((j - start) * dt)
+                    i = j
+                else:
+                    i += 1
+            else:
+                if v[i] >= level_start and v[i + 1] < level_start:
+                    start = i
+                    j = i + 1
+                    while j < n and v[j] > level_end:
+                        j += 1
+                    if j < n:
+                        times.append((j - start) * dt)
+                    i = j
+                else:
+                    i += 1
+        return float(np.mean(times)) if times else 0.0
+
+    @staticmethod
+    def _measure_pulse_widths(v, threshold, dt):
+        """Measure positive/negative pulse widths and duty cycle."""
+        above = v >= threshold
+        edges = np.where(np.diff(above.astype(np.int8)))[0]
+
+        if len(edges) < 2:
+            return 0.0, 0.0, 0.0
+
+        pos_widths = []
+        neg_widths = []
+
+        for i in range(len(edges) - 1):
+            width = (edges[i + 1] - edges[i]) * dt
+            if above[edges[i] + 1]:
+                pos_widths.append(width)
+            else:
+                neg_widths.append(width)
+
+        pos_w = float(np.mean(pos_widths)) if pos_widths else 0.0
+        neg_w = float(np.mean(neg_widths)) if neg_widths else 0.0
+        total = pos_w + neg_w
+        duty = (pos_w / total * 100) if total > 0 else 0.0
+
+        return pos_w, neg_w, duty
+
     def __repr__(self):
         chs = ", ".join(f"CH{c}" for c in self.channel_list)
         return (

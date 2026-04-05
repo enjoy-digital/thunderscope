@@ -11,21 +11,78 @@ import dearpygui.dearpygui as dpg
 
 # Measurements Panel -------------------------------------------------------------------------------
 
+# Available measurement types.
+VOLTAGE_MEASUREMENTS = ["Vmax", "Vmin", "Vpp", "Vtop", "Vbase", "Vamp", "Vmean", "Vrms", "Overshoot", "Preshoot"]
+TIME_MEASUREMENTS    = ["Freq", "Period", "Rise", "Fall", "+Width", "-Width", "Duty"]
+ALL_MEASUREMENTS     = VOLTAGE_MEASUREMENTS + TIME_MEASUREMENTS
+
+# Default displayed measurements.
+DEFAULT_DISPLAY = ["Vpp", "Vrms", "Freq", "Duty"]
+
+def _format_measurement(key, value):
+    """Format a measurement value for display."""
+    if value is None or value == 0:
+        return "---"
+    if key in ("Freq",):
+        if value >= 1e6:
+            return f"{value/1e6:.2f}MHz"
+        elif value >= 1e3:
+            return f"{value/1e3:.2f}kHz"
+        return f"{value:.1f}Hz"
+    elif key in ("Period", "Rise", "Fall", "+Width", "-Width"):
+        if value >= 1e-3:
+            return f"{value*1e3:.3f}ms"
+        elif value >= 1e-6:
+            return f"{value*1e6:.3f}us"
+        return f"{value*1e9:.1f}ns"
+    elif key in ("Duty", "Overshoot", "Preshoot"):
+        return f"{value:.1f}%"
+    else:
+        # Voltage.
+        if abs(value) >= 1.0:
+            return f"{value:.3f}V"
+        return f"{value*1e3:.2f}mV"
+
 class MeasurementsPanel:
-    """Auto-measurements display panel."""
+    """Extended auto-measurements display panel."""
     def __init__(self, channel_colors):
         self.channel_colors = channel_colors
+        self.displayed = list(DEFAULT_DISPLAY)
 
     def create(self):
-        with dpg.child_window(width=250, height=120, tag="meas_panel"):
+        with dpg.child_window(width=300, height=170, tag="meas_panel"):
             dpg.add_text("Measurements", color=(100, 180, 255))
             dpg.add_separator()
+
+            # Measurement selector.
+            dpg.add_combo(
+                ALL_MEASUREMENTS,
+                default_value="Vpp",
+                label="Add",
+                tag="meas_add",
+                width=80,
+            )
+            with dpg.group(horizontal=True):
+                dpg.add_button(label="+", callback=self._on_add, width=30)
+                dpg.add_button(label="Reset", callback=self._on_reset, width=50)
+
+            dpg.add_separator()
+
+            # Per-channel measurement display.
             for ch in range(4):
                 dpg.add_text(
                     f"CH{ch + 1}: ---",
                     tag=f"meas_ch{ch}",
                     color=self.channel_colors[ch],
                 )
+
+    def _on_add(self):
+        meas = dpg.get_value("meas_add")
+        if meas and meas not in self.displayed:
+            self.displayed.append(meas)
+
+    def _on_reset(self):
+        self.displayed = list(DEFAULT_DISPLAY)
 
     def update(self, waveform):
         """Compute and display measurements for each active channel."""
@@ -38,28 +95,11 @@ class MeasurementsPanel:
                 dpg.set_value(tag, f"CH{ch + 1}: ---")
                 continue
 
-            v = waveform.voltage(ch)
-            vmin = float(np.min(v))
-            vmax = float(np.max(v))
-            vpp  = vmax - vmin
-            vrms = float(np.sqrt(np.mean(v ** 2)))
-            freq = self._estimate_frequency(v, waveform.sample_rate)
+            measurements = waveform.measure(ch)
+            parts = []
+            for key in self.displayed:
+                val = measurements.get(key, 0)
+                parts.append(f"{key}={_format_measurement(key, val)}")
 
-            freq_str = f"{freq / 1e3:.1f}kHz" if freq > 0 else "---"
-            dpg.set_value(tag,
-                f"CH{ch + 1}: Vpp={vpp:.3f}V  Vrms={vrms:.3f}V  f={freq_str}")
-
-    @staticmethod
-    def _estimate_frequency(voltage, sample_rate):
-        """Estimate signal frequency via zero-crossing detection."""
-        if len(voltage) < 4:
-            return 0
-        mean = np.mean(voltage)
-        centered = voltage - mean
-        crossings = np.where(np.diff(np.signbit(centered)))[0]
-        if len(crossings) < 2:
-            return 0
-        avg_half_period = np.mean(np.diff(crossings)) / sample_rate
-        if avg_half_period <= 0:
-            return 0
-        return 1.0 / (2 * avg_half_period)
+            text = f"CH{ch + 1}: " + "  ".join(parts)
+            dpg.set_value(tag, text)

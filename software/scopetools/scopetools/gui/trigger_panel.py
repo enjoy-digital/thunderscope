@@ -8,27 +8,27 @@
 
 import dearpygui.dearpygui as dpg
 
+from scopetools.core.trigger import SoftwareTrigger
+
 # Trigger Panel ------------------------------------------------------------------------------------
 
 class TriggerPanel:
-    """Trigger settings panel."""
+    """Advanced trigger settings panel with edge and pulse width modes."""
     def __init__(self):
-        self.mode = "auto"
-        self.source = 0
-        self.offset = 128
+        self.trigger = SoftwareTrigger()
 
     def create(self):
-        with dpg.child_window(width=180, height=120):
+        with dpg.child_window(width=200, height=170):
             dpg.add_text("Trigger", color=(100, 180, 255))
             dpg.add_separator()
 
             dpg.add_combo(
-                ["Auto", "Normal", "Single"],
+                ["Auto", "Edge", "Pulse Width"],
                 default_value="Auto",
-                label="Mode",
-                tag="trig_mode",
-                callback=self._on_mode,
-                width=80,
+                label="Type",
+                tag="trig_type",
+                callback=self._on_type,
+                width=100,
             )
 
             dpg.add_combo(
@@ -37,24 +37,71 @@ class TriggerPanel:
                 label="Source",
                 tag="trig_source",
                 callback=self._on_source,
+                width=60,
+            )
+
+            dpg.add_input_float(
+                label="Level (V)",
+                default_value=0.0,
+                tag="trig_level",
+                callback=self._on_level,
+                width=80,
+                step=0.1,
+            )
+
+            # Edge options.
+            dpg.add_combo(
+                ["Rising", "Falling", "Both"],
+                default_value="Rising",
+                label="Slope",
+                tag="trig_slope",
+                callback=self._on_slope,
                 width=80,
             )
 
-            dpg.add_slider_int(
-                label="Level",
-                default_value=128,
-                min_value=0,
-                max_value=255,
-                tag="trig_offset",
-                callback=self._on_offset,
-                width=80,
+            # Pulse width options (hidden by default, shown when Pulse mode selected).
+            dpg.add_combo(
+                [">", "<", "="],
+                default_value=">",
+                label="Cond",
+                tag="trig_pulse_cond",
+                callback=self._on_pulse_cond,
+                width=50,
             )
 
-    def _on_mode(self, sender, value):
-        self.mode = value.lower()
+            dpg.add_input_float(
+                label="Width (us)",
+                default_value=1.0,
+                tag="trig_pulse_width",
+                callback=self._on_pulse_width,
+                width=80,
+                step=0.1,
+                min_value=0.01,
+            )
+
+    def _on_type(self, sender, value):
+        mode_map = {"Auto": "auto", "Edge": "edge", "Pulse Width": "pulse"}
+        self.trigger.mode = mode_map.get(value, "auto")
 
     def _on_source(self, sender, value):
-        self.source = int(value[2]) - 1
+        self.trigger.source = int(value[2]) - 1
 
-    def _on_offset(self, sender, value):
-        self.offset = value
+    def _on_level(self, sender, value):
+        self.trigger.level = value
+
+    def _on_slope(self, sender, value):
+        self.trigger.slope = value.lower()
+
+    def _on_pulse_cond(self, sender, value):
+        self.trigger.pulse_condition = value
+
+    def _on_pulse_width(self, sender, value):
+        self.trigger.pulse_width = value * 1e-6  # Convert us to seconds.
+
+    def apply(self, waveform):
+        """Apply trigger to waveform.
+
+        Returns:
+            Triggered Waveform, or None if no trigger found (normal/pulse mode).
+        """
+        return self.trigger.apply_trigger(waveform)

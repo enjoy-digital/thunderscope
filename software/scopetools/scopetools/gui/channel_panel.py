@@ -32,11 +32,12 @@ class ChannelPanel:
         self.range_v = 10.0
         self.coupling = "dc"
         self.bwl = "full"
+        self.offset = 0.0
 
     def create(self):
         """Create the channel panel widget."""
         r, g, b, a = self.color
-        with dpg.child_window(width=150, height=170, tag=f"ch_panel_{self.ch}"):
+        with dpg.child_window(width=150, height=200, tag=f"ch_panel_{self.ch}"):
             # Channel header with color.
             dpg.add_text(f"CH {self.ch + 1}", color=self.color)
             dpg.add_separator()
@@ -79,6 +80,17 @@ class ChannelPanel:
                 width=80,
             )
 
+            # Vertical offset.
+            dpg.add_slider_float(
+                label="Offset",
+                default_value=0.0,
+                min_value=-5.0,
+                max_value=5.0,
+                tag=f"ch{self.ch}_offset",
+                callback=self._on_offset,
+                width=80,
+            )
+
     def _on_enable(self, sender, value):
         self.enabled = value
         self.on_changed()
@@ -93,4 +105,8 @@ class ChannelPanel:
 
     def _on_bwl(self, sender, value):
         self.bwl = "full" if value == "Full" else "20mhz"
+        self.on_changed()
+
+    def _on_offset(self, sender, value):
+        self.offset = value
         self.on_changed()

@@ -195,46 +195,86 @@ def cmd_load(args):
 def cmd_decode(args):
     """Decode a protocol from captured waveform data."""
     from scopetools.export import load
+
+    protocol = args.protocol.lower()
+
+    if protocol == "uart":
+        _decode_uart(args)
+    elif protocol == "spi":
+        _decode_spi(args)
+    elif protocol == "i2c":
+        _decode_i2c(args)
+    else:
+        print(f"Unknown protocol: {protocol}. Supported: uart, spi, i2c")
+        sys.exit(1)
+
+def _load_or_capture(args, channels=None):
+    """Helper: load from file or capture live."""
+    if args.input:
+        from scopetools.export import load
+        return load(args.input), None
+    else:
+        scope, bus = get_scope(args)
+        chs = channels or [args.channel]
+        for ch in chs:
+            scope.configure_channel(ch, range_v=args.range)
+        waveform = scope.capture(chs, args.samples, args.downsampling)
+        bus.close()
+        return waveform, None
+
+def _decode_uart(args):
     from scopetools.decode.uart import decode_uart, auto_detect_baud, format_decoded
 
-    # Load waveform.
-    if args.input:
-        waveform = load(args.input)
-    else:
-        # Live capture.
-        scope, bus = get_scope(args)
-        scope.configure_channel(args.channel, range_v=args.range)
-        waveform = scope.capture([args.channel], args.samples, args.downsampling)
-        bus.close()
-
+    waveform, _ = _load_or_capture(args)
     voltage = waveform.voltage(args.channel)
 
-    # Auto-detect baud rate if not specified.
     baud = args.baud
     if baud == 0:
         baud = auto_detect_baud(voltage, waveform.sample_rate)
         print(f"Auto-detected baud rate: {baud}")
-
     if baud == 0:
         print("Error: Could not detect baud rate. Specify with --baud.")
         sys.exit(1)
 
-    # Decode.
     frames = decode_uart(
-        voltage,
-        waveform.sample_rate,
-        baud,
+        voltage, waveform.sample_rate, baud,
         data_bits=args.data_bits,
         parity=args.parity if args.parity != "none" else None,
         stop_bits=args.stop_bits,
     )
-
     print(f"Decoded {len(frames)} UART frames at {baud} baud:")
     print(format_decoded(frames, mode=args.format))
-
-    # Also show ASCII if in hex mode.
     if args.format == "hex" and frames:
         print(f"\nASCII: {format_decoded(frames, mode='ascii')}")
+
+def _decode_spi(args):
+    from scopetools.decode.spi import decode_spi, format_spi
+
+    waveform, _ = _load_or_capture(args, channels=[args.clk, args.mosi])
+    clk_v = waveform.voltage(args.clk)
+    mosi_v = waveform.voltage(args.mosi)
+    miso_v = waveform.voltage(args.miso) if args.miso >= 0 and args.miso in waveform.raw_data else None
+    cs_v = waveform.voltage(args.cs) if args.cs >= 0 and args.cs in waveform.raw_data else None
+
+    transactions = decode_spi(
+        clk_v, mosi_v, miso_v, cs_v,
+        sample_rate=waveform.sample_rate,
+        cpol=args.cpol, cpha=args.cpha,
+        word_size=args.word_size,
+    )
+    print(f"Decoded {len(transactions)} SPI transactions:")
+    print(format_spi(transactions))
+
+def _decode_i2c(args):
+    from scopetools.decode.i2c import decode_i2c, format_i2c
+
+    waveform, _ = _load_or_capture(args, channels=[args.sda, args.scl])
+    sda_v = waveform.voltage(args.sda)
+    scl_v = waveform.voltage(args.scl)
+
+    transactions = decode_i2c(sda_v, scl_v, waveform.sample_rate)
+    print(f"Decoded {len(transactions)} I2C transactions:")
+    print(format_i2c(transactions))
 
 # -- gui -------------------------------------------------------------------------------------------
 
@@ -356,13 +396,26 @@ def main():
     # decode.
     p_decode = subparsers.add_parser("decode", help="Decode protocol from waveform")
     add_common_args(p_decode)
-    p_decode.add_argument("protocol",                           help="Protocol: uart.")
+    p_decode.add_argument("protocol",                           help="Protocol: uart, spi, i2c.")
     p_decode.add_argument("--input", "-i",  default=None,       help="Input waveform file (.npz). If omitted, captures live.")
-    p_decode.add_argument("--channel",      default=0, type=int, help="Channel to decode (default: 0).")
-    p_decode.add_argument("--baud",         default=0, type=int, help="Baud rate (0 = auto-detect).")
-    p_decode.add_argument("--data-bits",    default=8, type=int, help="Data bits (default: 8).")
-    p_decode.add_argument("--parity",       default="none",     help="Parity: none, even, odd (default: none).")
-    p_decode.add_argument("--stop-bits",    default=1, type=int, help="Stop bits (default: 1).")
+    p_decode.add_argument("--channel",      default=0, type=int, help="Channel to decode (default: 0, for UART).")
+    # UART options.
+    p_decode.add_argument("--baud",         default=0, type=int, help="UART baud rate (0 = auto-detect).")
+    p_decode.add_argument("--data-bits",    default=8, type=int, help="UART data bits (default: 8).")
+    p_decode.add_argument("--parity",       default="none",     help="UART parity: none, even, odd (default: none).")
+    p_decode.add_argument("--stop-bits",    default=1, type=int, help="UART stop bits (default: 1).")
+    # SPI options.
+    p_decode.add_argument("--clk",          default=0, type=int, help="SPI CLK channel (default: 0).")
+    p_decode.add_argument("--mosi",         default=1, type=int, help="SPI MOSI channel (default: 1).")
+    p_decode.add_argument("--miso",         default=-1, type=int, help="SPI MISO channel (-1 = none).")
+    p_decode.add_argument("--cs",           default=-1, type=int, help="SPI CS channel (-1 = none).")
+    p_decode.add_argument("--cpol",         default=0, type=int, help="SPI CPOL (default: 0).")
+    p_decode.add_argument("--cpha",         default=0, type=int, help="SPI CPHA (default: 0).")
+    p_decode.add_argument("--word-size",    default=8, type=int, help="SPI word size (default: 8).")
+    # I2C options.
+    p_decode.add_argument("--sda",          default=0, type=int, help="I2C SDA channel (default: 0).")
+    p_decode.add_argument("--scl",          default=1, type=int, help="I2C SCL channel (default: 1).")
+    # Common.
     p_decode.add_argument("--format",       default="both",     help="Output format: hex, ascii, both (default: both).")
     p_decode.add_argument("--samples",      default=100000, type=int, help="Samples for live capture (default: 100000).")
     p_decode.add_argument("--downsampling", default=1,      type=int, help="Downsampling for live capture.")
