@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+
+#
+# This file is part of 360nosc0pe/scope project.
+#
+# Copyright (c) 2021-2025 Florent Kermarrec <florent@enjoy-digital.fr>
+# SPDX-License-Identifier: BSD-2-Clause
+
+# Signal Library -----------------------------------------------------------------------------------
+
+# Built-in signal presets for learning and demonstration.
+# Each entry configures the 4-channel signal generator with a description.
+
+SIGNAL_LIBRARY = {
+    "Basic Waveforms": {
+        "description": "Fundamental signal types: sine, square, triangle, sawtooth.",
+        "channels": {
+            0: {"type": "sine",     "freq": 1e3, "amp": 0.8, "noise": 0.01},
+            1: {"type": "square",   "freq": 1e3, "amp": 0.8, "noise": 0.01},
+            2: {"type": "triangle", "freq": 1e3, "amp": 0.8, "noise": 0.01},
+            3: {"type": "sawtooth", "freq": 1e3, "amp": 0.8, "noise": 0.01},
+        },
+    },
+    "AM Modulation": {
+        "description": "Amplitude modulated carrier (1kHz carrier, 100Hz modulation at 50% depth).",
+        "channels": {
+            0: {"type": "am",   "freq": 1e3, "amp": 0.8, "mod_freq": 100, "mod_depth": 0.5, "noise": 0.01},
+            1: {"type": "sine", "freq": 100, "amp": 0.4, "noise": 0.01},  # Modulation signal.
+            2: {"type": "sine", "freq": 1e3, "amp": 0.8, "noise": 0.01},  # Carrier reference.
+        },
+    },
+    "FM Modulation": {
+        "description": "Frequency modulated signal (10kHz carrier, 500Hz modulation).",
+        "channels": {
+            0: {"type": "fm",   "freq": 10e3, "amp": 0.8, "mod_freq": 500, "mod_index": 5, "noise": 0.01},
+            1: {"type": "sine", "freq": 500, "amp": 0.4, "noise": 0.01},
+        },
+    },
+    "Frequency Sweep (Chirp)": {
+        "description": "Linear frequency sweep from 1kHz to 50kHz.",
+        "channels": {
+            0: {"type": "chirp", "freq": 1e3, "amp": 0.8, "freq_end": 50e3, "noise": 0.01},
+        },
+    },
+    "Digital Pulse": {
+        "description": "Digital pulse with realistic rise/fall times.",
+        "channels": {
+            0: {"type": "pulse", "freq": 10e3, "amp": 0.8, "pulse_width": 3e-5, "rise_time": 2e-6, "fall_time": 2e-6, "noise": 0.02},
+            1: {"type": "pulse", "freq": 10e3, "amp": 0.8, "pulse_width": 5e-5, "rise_time": 1e-7, "fall_time": 1e-7, "noise": 0.02},
+        },
+    },
+    "Noisy Signal": {
+        "description": "Clean sine vs noisy sine. Demonstrates averaging and filtering.",
+        "channels": {
+            0: {"type": "sine", "freq": 1e3, "amp": 0.6, "noise": 0.0},
+            1: {"type": "sine", "freq": 1e3, "amp": 0.6, "noise": 0.2},
+            2: {"type": "sine", "freq": 1e3, "amp": 0.6, "noise": 0.4},
+        },
+    },
+    "Multi-Tone (IMD Test)": {
+        "description": "Two-tone signal for intermodulation distortion testing.",
+        "channels": {
+            0: {"type": "multitone", "freq": 1e3, "amp": 0.8,
+                "frequencies": [1e3, 1.1e3], "amplitudes": [1.0, 1.0], "noise": 0.01},
+            1: {"type": "sine", "freq": 1e3, "amp": 0.8, "noise": 0.01},
+        },
+    },
+    "Clock Jitter": {
+        "description": "1MHz clock with visible jitter. Use the Jitter tab to analyze.",
+        "channels": {
+            0: {"type": "square", "freq": 1e6, "amp": 0.8, "noise": 0.05},
+            1: {"type": "square", "freq": 1e6, "amp": 0.8, "noise": 0.01},  # Clean reference.
+        },
+    },
+    "Power Rail Ripple": {
+        "description": "DC rail with switching ripple (simulates SMPS output). Use AC coupling.",
+        "channels": {
+            0: {"type": "sine", "freq": 500e3, "amp": 0.05, "offset": 0.9, "noise": 0.01},
+            1: {"type": "sine", "freq": 500e3, "amp": 0.02, "offset": 0.9, "noise": 0.005},
+        },
+    },
+    "Phase Difference": {
+        "description": "Two sines with 90-degree phase difference. Use XY mode for circle.",
+        "channels": {
+            0: {"type": "sine", "freq": 1e3, "amp": 0.8, "noise": 0.01},
+            1: {"type": "sine", "freq": 1e3, "amp": 0.8, "noise": 0.01},
+            # Note: phase difference is achieved via the signal generator's internal phase tracking.
+        },
+    },
+    "Serial Data (Eye Diagram)": {
+        "description": "1Mbit/s NRZ data pattern. Use the Eye tab with 1.0 Mbit/s.",
+        "channels": {
+            0: {"type": "square", "freq": 500e3, "amp": 0.8, "duty": 0.3, "noise": 0.05},
+        },
+    },
+}
+
+
+def get_library_names():
+    """Return list of signal library preset names."""
+    return list(SIGNAL_LIBRARY.keys())
+
+
+def get_library_entry(name):
+    """Get a signal library entry by name."""
+    return SIGNAL_LIBRARY.get(name)
+
+
+def apply_library_to_generator(name, signal_gen):
+    """Apply a signal library preset to a SignalGenerator."""
+    entry = get_library_entry(name)
+    if entry is None:
+        return False
+    for ch, config in entry.get("channels", {}).items():
+        signal_gen.configure_channel(ch, **config)
+    return True

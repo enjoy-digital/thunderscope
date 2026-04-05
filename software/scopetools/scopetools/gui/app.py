@@ -33,6 +33,10 @@ from scopetools.gui.jitter_panel import JitterPanel
 from scopetools.gui.trending_panel import TrendingPanel
 from scopetools.gui.search_panel import SearchPanel
 from scopetools.gui.notebook_panel import NotebookPanel
+from scopetools.gui.spectral_panel import SpectralPanel
+from scopetools.gui.test_panel import TestPanel
+from scopetools.gui.anomaly_panel import AnomalyPanel
+from scopetools.gui.library_panel import LibraryPanel
 
 # Scope GUI Application ---------------------------------------------------------------------------
 
@@ -227,7 +231,10 @@ class ScopeApp:
                 with dpg.tab(label="Measure"):
                     with dpg.group(horizontal=True):
                         self.measurements_panel = MeasurementsPanel(CHANNEL_COLORS)
-                        self.measurements_panel.create(width=800, height=CTRL_H)
+                        self.measurements_panel.create(width=700, height=CTRL_H)
+                        dpg.add_spacer(width=3)
+                        self.spectral_panel = SpectralPanel(CHANNEL_COLORS)
+                        self.spectral_panel.create(width=350, height=CTRL_H)
 
                 with dpg.tab(label="Analyze"):
                     with dpg.group(horizontal=True):
@@ -245,6 +252,17 @@ class ScopeApp:
                         dpg.add_spacer(width=3)
                         self.notebook_panel = NotebookPanel(self._get_waveform)
                         self.notebook_panel.create(width=350, height=CTRL_H)
+
+                with dpg.tab(label="Test"):
+                    with dpg.group(horizontal=True):
+                        self.test_panel = TestPanel(self._get_waveform)
+                        self.test_panel.create(width=350, height=CTRL_H)
+                        dpg.add_spacer(width=3)
+                        self.anomaly_panel = AnomalyPanel()
+                        self.anomaly_panel.create(width=300, height=CTRL_H)
+                        dpg.add_spacer(width=3)
+                        self.library_panel = LibraryPanel(self.scope)
+                        self.library_panel.create(width=350, height=CTRL_H)
 
                 with dpg.tab(label="File"):
                     with dpg.group(horizontal=True):
@@ -464,6 +482,8 @@ class ScopeApp:
         self.jitter_panel.update(waveform)
         self.trending_panel.update(waveform)
         self.measurements_panel.update(waveform)
+        self.spectral_panel.update(waveform)
+        self.anomaly_panel.update(waveform)
         self.waveform_plot.update_info_bar(
             self.channel_panels, self._get_timebase_str(), self._get_trigger_str())
         self.waveform_plot.set_trigger_level(self.trigger_panel.trigger.level)
