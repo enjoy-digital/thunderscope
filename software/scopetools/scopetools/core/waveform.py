@@ -65,6 +65,79 @@ class Waveform:
         """Sorted list of channel indices."""
         return sorted(self.channels.keys())
 
+    # FFT / Spectrum -------------------------------------------------------------------------------
+
+    def fft(self, ch, window="hanning"):
+        """Compute FFT of a channel's voltage data.
+
+        Args:
+            ch:     Channel index.
+            window: Window function: "hanning", "blackman", "rectangular".
+
+        Returns:
+            (frequencies, magnitudes_db): Tuple of numpy arrays.
+                frequencies: Hz array (positive frequencies only).
+                magnitudes_db: Magnitude in dB (20*log10).
+        """
+        v = self.voltage(ch)
+        n = len(v)
+
+        # Apply window.
+        if window == "hanning":
+            w = np.hanning(n)
+        elif window == "blackman":
+            w = np.blackman(n)
+        elif window == "rectangular":
+            w = np.ones(n)
+        else:
+            w = np.hanning(n)
+
+        windowed = v * w
+
+        # Compute FFT.
+        fft_vals = np.fft.rfft(windowed)
+        freqs    = np.fft.rfftfreq(n, d=1.0 / self.sample_rate)
+
+        # Magnitude in dB (avoid log(0)).
+        magnitude = np.abs(fft_vals) * 2.0 / n
+        magnitude[0] /= 2.0  # DC component.
+        magnitude_db = 20 * np.log10(np.maximum(magnitude, 1e-12))
+
+        return freqs, magnitude_db
+
+    # Math Channels --------------------------------------------------------------------------------
+
+    def math(self, op, ch_a, ch_b=None):
+        """Compute a math operation on channel data.
+
+        Args:
+            op:   Operation string: "a+b", "a-b", "a*b", "fft".
+            ch_a: First channel index.
+            ch_b: Second channel index (not needed for "fft").
+
+        Returns:
+            numpy array of computed values (voltage for a+b/a-b/a*b,
+            or magnitude_db for fft).
+        """
+        va = self.voltage(ch_a)
+        op = op.lower()
+
+        if op == "a+b":
+            return va + self.voltage(ch_b)
+        elif op == "a-b":
+            return va - self.voltage(ch_b)
+        elif op == "a*b":
+            return va * self.voltage(ch_b)
+        elif op == "fft":
+            _, mag_db = self.fft(ch_a)
+            return mag_db
+        elif op == "invert":
+            return -va
+        elif op == "abs":
+            return np.abs(va)
+        else:
+            raise ValueError(f"Unknown math operation: {op!r}")
+
     def __repr__(self):
         chs = ", ".join(f"CH{c}" for c in self.channel_list)
         return (

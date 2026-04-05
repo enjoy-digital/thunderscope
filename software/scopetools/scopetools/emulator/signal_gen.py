@@ -25,7 +25,16 @@ class SignalGenerator:
     The center value (128) represents 0V.
     """
     def __init__(self, signal_configs=None):
-        self.signal_configs = signal_configs or dict(DEFAULT_SIGNAL_CONFIGS)
+        # Start from defaults and merge any user overrides.
+        self.signal_configs = {ch: dict(cfg) for ch, cfg in DEFAULT_SIGNAL_CONFIGS.items()}
+        if signal_configs:
+            for ch, overrides in signal_configs.items():
+                if ch in self.signal_configs:
+                    self.signal_configs[ch].update(overrides)
+                else:
+                    base = dict(DEFAULT_SIGNAL_CONFIGS.get(0, {}))
+                    base.update(overrides)
+                    self.signal_configs[ch] = base
         self._phase = {ch: 0.0 for ch in range(4)}
 
     def configure_channel(self, ch, **kwargs):

@@ -11,13 +11,19 @@ import dearpygui.dearpygui as dpg
 
 # Waveform Plot ------------------------------------------------------------------------------------
 
-MAX_DISPLAY_POINTS = 2000  # Decimate to this many points for rendering performance.
+MAX_DISPLAY_POINTS = 2000
+PERSISTENCE_DEPTH  = 8
 
 class WaveformPlot:
-    """DearPyGui waveform plot widget with multi-channel overlay."""
+    """DearPyGui waveform plot widget with multi-channel overlay,
+    math channel, cursors, and persistence support."""
     def __init__(self, channel_colors):
         self.channel_colors = channel_colors
         self.series_tags = {}
+        self.auto_fit = True
+        self.persistence = False
+        self._first_update = True
+        self._history = {ch: [] for ch in range(4)}
 
     def create(self):
         """Create the plot widget."""
@@ -26,38 +32,112 @@ class WaveformPlot:
             self.x_axis = dpg.add_plot_axis(dpg.mvXAxis, label="Time (us)", tag="x_axis")
             self.y_axis = dpg.add_plot_axis(dpg.mvYAxis, label="Voltage (V)", tag="y_axis")
 
-            # Pre-create series for all 4 channels.
+            # Persistence series (rendered behind current traces).
+            for ch in range(4):
+                color = self.channel_colors[ch]
+                for p in range(PERSISTENCE_DEPTH):
+                    alpha = max(15, 150 - p * 18)
+                    tag = f"persist_ch{ch}_{p}"
+                    dpg.add_line_series([], [], parent=self.y_axis, tag=tag)
+                    with dpg.theme() as theme:
+                        with dpg.theme_component(dpg.mvLineSeries):
+                            dpg.add_theme_color(dpg.mvPlotCol_Line,
+                                (color[0], color[1], color[2], alpha),
+                                category=dpg.mvThemeCat_Plots)
+                    dpg.bind_item_theme(tag, theme)
+
+            # Current channel series.
             for ch in range(4):
                 color = self.channel_colors[ch]
                 tag = f"series_ch{ch}"
-                dpg.add_line_series([], [], label=f"CH{ch}", parent=self.y_axis, tag=tag)
-                # Apply channel color via theme.
+                dpg.add_line_series([], [], label=f"CH{ch + 1}", parent=self.y_axis, tag=tag)
                 with dpg.theme() as theme:
                     with dpg.theme_component(dpg.mvLineSeries):
                         dpg.add_theme_color(dpg.mvPlotCol_Line, color, category=dpg.mvThemeCat_Plots)
                 dpg.bind_item_theme(tag, theme)
                 self.series_tags[ch] = tag
 
-    def update(self, waveform):
+            # Math channel series (white, dashed via thicker line).
+            dpg.add_line_series([], [], label="Math", parent=self.y_axis, tag="series_math")
+            with dpg.theme() as theme:
+                with dpg.theme_component(dpg.mvLineSeries):
+                    dpg.add_theme_color(dpg.mvPlotCol_Line,
+                        (255, 255, 255, 200), category=dpg.mvThemeCat_Plots)
+            dpg.bind_item_theme("series_math", theme)
+
+            # Cursors (2 vertical drag lines).
+            dpg.add_drag_line(label="Cursor A", tag="cursor_a",
+                              color=(255, 100, 100, 180), default_value=0,
+                              callback=self._on_cursor_moved)
+            dpg.add_drag_line(label="Cursor B", tag="cursor_b",
+                              color=(100, 100, 255, 180), default_value=0,
+                              callback=self._on_cursor_moved)
+
+        # Cursor readout below the plot.
+        dpg.add_text("Cursors: dT=--- dV=---", tag="cursor_readout", color=(180, 180, 180))
+
+    def _on_cursor_moved(self, sender, value):
+        """Update cursor readout when either cursor is dragged."""
+        try:
+            a = dpg.get_value("cursor_a")
+            b = dpg.get_value("cursor_b")
+            dt = abs(b - a)
+            freq_str = f"  f={1.0/(dt*1e-6):.1f}Hz" if dt > 0 else ""
+            dpg.set_value("cursor_readout", f"Cursors: dT={dt:.3f}us{freq_str}")
+        except Exception:
+            pass
+
+    def set_auto_fit(self, enabled):
+        self.auto_fit = enabled
+
+    def set_persistence(self, enabled):
+        self.persistence = enabled
+        if not enabled:
+            self._clear_persistence()
+
+    def _clear_persistence(self):
+        for ch in range(4):
+            self._history[ch].clear()
+            for p in range(PERSISTENCE_DEPTH):
+                dpg.set_value(f"persist_ch{ch}_{p}", [[], []])
+
+    def update(self, waveform, math_data=None):
         """Update plot data from a Waveform object."""
         if waveform is None:
             return
 
-        time_us = waveform.time_axis * 1e6  # Convert to microseconds.
+        time_us = waveform.time_axis * 1e6
 
-        # Decimate for display if needed.
+        # Decimate for display.
         n = len(time_us)
         stride = max(1, n // MAX_DISPLAY_POINTS)
+        t_display = time_us[::stride].tolist()
 
         for ch in range(4):
             tag = self.series_tags[ch]
             if ch in waveform.raw_data:
-                t_display = time_us[::stride].tolist()
                 v_display = waveform.voltage(ch)[::stride].tolist()
                 dpg.set_value(tag, [t_display, v_display])
+
+                # Persistence.
+                if self.persistence:
+                    self._history[ch].insert(0, v_display)
+                    if len(self._history[ch]) > PERSISTENCE_DEPTH:
+                        self._history[ch] = self._history[ch][:PERSISTENCE_DEPTH]
+                    for p, hist_v in enumerate(self._history[ch]):
+                        dpg.set_value(f"persist_ch{ch}_{p}", [t_display, hist_v])
             else:
                 dpg.set_value(tag, [[], []])
 
-        # Auto-fit axes on first update.
-        dpg.fit_axis_data("x_axis")
-        dpg.fit_axis_data("y_axis")
+        # Math channel.
+        if math_data is not None:
+            m_display = math_data[::stride].tolist()
+            dpg.set_value("series_math", [t_display[:len(m_display)], m_display])
+        else:
+            dpg.set_value("series_math", [[], []])
+
+        # Auto-fit axes.
+        if self.auto_fit or self._first_update:
+            dpg.fit_axis_data("x_axis")
+            dpg.fit_axis_data("y_axis")
+            self._first_update = False

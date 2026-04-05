@@ -9,6 +9,7 @@ from scopetools.export.vcd_export import export_vcd
 from scopetools.export.sigrok_export import export_sigrok
 from scopetools.export.numpy_export import export_numpy
 from scopetools.export.wav_export import export_wav
+from scopetools.export.numpy_import import load_numpy
 
 def export(waveform, path, format=None):
     """Export a Waveform to a file. Format is auto-detected from extension if not specified."""
@@ -27,3 +28,14 @@ def export(waveform, path, format=None):
     if exporter is None:
         raise ValueError(f"Unknown export format: {format!r}. Supported: {', '.join(exporters)}")
     exporter(waveform, path)
+
+def load(path):
+    """Load a Waveform from a previously exported file.
+
+    Currently supports: .npz (NumPy archive).
+    """
+    ext = path.rsplit(".", 1)[-1].lower()
+    if ext in ("npz", "npy"):
+        return load_numpy(path)
+    else:
+        raise ValueError(f"Cannot load format: {ext!r}. Supported: npz")

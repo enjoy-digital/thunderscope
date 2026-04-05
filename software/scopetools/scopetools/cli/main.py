@@ -21,7 +21,11 @@ def get_scope(args):
     """Create and initialize a ScopeDriver from CLI args."""
     from scopetools.core.scope_driver import ScopeDriver, create_bus
     mode = "demo" if args.demo else "hardware"
-    bus = create_bus(mode, port=args.port)
+    kwargs = {"port": args.port}
+    # Pass signal configs for demo mode.
+    if mode == "demo" and hasattr(args, "_signal_configs"):
+        kwargs["signal_configs"] = args._signal_configs
+    bus = create_bus(mode, **kwargs)
     bus.open()
     scope = ScopeDriver(bus)
     scope.init()
@@ -31,6 +35,23 @@ def parse_channels(s):
     """Parse channel string like '0', '0,1', '01', '0123'."""
     s = s.replace(",", "")
     return [int(c) for c in s]
+
+def parse_signal_configs(args):
+    """Parse --chN-signal/freq/amp args into signal_configs dict."""
+    configs = {}
+    for ch in range(4):
+        sig = getattr(args, f"ch{ch}_signal", None)
+        if sig is not None:
+            config = {"type": sig}
+            freq = getattr(args, f"ch{ch}_freq", None)
+            if freq is not None:
+                config["freq"] = freq
+            amp = getattr(args, f"ch{ch}_amp", None)
+            if amp is not None:
+                config["amp"] = amp
+            configs[ch] = config
+    if configs:
+        args._signal_configs = configs
 
 # -- capture ---------------------------------------------------------------------------------------
 
@@ -51,6 +72,11 @@ def cmd_capture(args):
     waveform = scope.capture(channels, args.samples, args.downsampling)
     print(f"Captured: {waveform}")
 
+    # Math channel.
+    math_data = None
+    if args.math:
+        math_data = _compute_math(waveform, args.math, channels)
+
     # Export.
     if args.output:
         from scopetools.export import export
@@ -58,17 +84,64 @@ def cmd_capture(args):
 
     # Plot.
     if args.plot:
-        import matplotlib.pyplot as plt
-        for ch in channels:
-            plt.plot(waveform.time_axis * 1e6, waveform.voltage(ch), label=f"CH{ch}")
-        plt.xlabel("Time (us)")
-        plt.ylabel("Voltage (V)")
-        plt.legend()
-        plt.grid(True)
-        plt.title("360nosc0pe Capture")
-        plt.show()
+        _plot_waveform(waveform, channels, math_data, args.math)
+
+    # FFT plot.
+    if args.fft:
+        _plot_fft(waveform, channels)
 
     bus.close()
+
+def _compute_math(waveform, math_str, channels):
+    """Parse math string like '0-1' or '0+1' and compute."""
+    import re
+    m = re.match(r"(\d+)\s*([+\-*])\s*(\d+)", math_str)
+    if m:
+        ch_a, op, ch_b = int(m.group(1)), m.group(2), int(m.group(3))
+        op_map = {"+": "a+b", "-": "a-b", "*": "a*b"}
+        return waveform.math(op_map[op], ch_a, ch_b)
+    else:
+        raise ValueError(f"Invalid math expression: {math_str!r}. Use format: '0-1', '0+1', '0*1'")
+
+def _plot_waveform(waveform, channels, math_data=None, math_label=None):
+    """Plot time-domain waveform with matplotlib."""
+    import matplotlib.pyplot as plt
+    time_us = waveform.time_axis * 1e6
+    for ch in channels:
+        plt.plot(time_us, waveform.voltage(ch), label=f"CH{ch}")
+    if math_data is not None:
+        plt.plot(time_us[:len(math_data)], math_data, label=f"Math({math_label})", color="white",
+                 linestyle="--")
+    plt.xlabel("Time (us)")
+    plt.ylabel("Voltage (V)")
+    plt.legend()
+    plt.grid(True)
+    plt.title("360nosc0pe Capture")
+    plt.show()
+
+def _plot_fft(waveform, channels):
+    """Plot FFT spectrum with matplotlib."""
+    import matplotlib.pyplot as plt
+    for ch in channels:
+        freqs, mag_db = waveform.fft(ch)
+        freq_scale, freq_unit = _freq_scale(freqs[-1])
+        plt.plot(freqs * freq_scale, mag_db, label=f"CH{ch}")
+    plt.xlabel(f"Frequency ({freq_unit})")
+    plt.ylabel("Magnitude (dB)")
+    plt.legend()
+    plt.grid(True)
+    plt.title("360nosc0pe FFT")
+    plt.show()
+
+def _freq_scale(max_freq):
+    """Choose frequency display scale."""
+    if max_freq >= 1e9:
+        return 1e-9, "GHz"
+    elif max_freq >= 1e6:
+        return 1e-6, "MHz"
+    elif max_freq >= 1e3:
+        return 1e-3, "kHz"
+    return 1.0, "Hz"
 
 # -- demo ------------------------------------------------------------------------------------------
 
@@ -78,11 +151,90 @@ def cmd_demo(args):
     args.coupling = "dc"
     args.bwl = "full"
     args.center = False
-    if not hasattr(args, "output"):
+    if not hasattr(args, "output") or args.output is None:
         args.output = None
-    if not hasattr(args, "plot"):
-        args.plot = True
+    if not hasattr(args, "math"):
+        args.math = None
+    if not hasattr(args, "fft"):
+        args.fft = False
+    parse_signal_configs(args)
     cmd_capture(args)
+
+# -- load ------------------------------------------------------------------------------------------
+
+def cmd_load(args):
+    """Load a previously exported waveform file."""
+    from scopetools.export import load
+
+    print(f"Loading {args.file}...")
+    waveform = load(args.file)
+    print(f"Loaded: {waveform}")
+
+    channels = waveform.channel_list
+
+    # Re-export to different format.
+    if args.output:
+        from scopetools.export import export
+        export(waveform, args.output)
+
+    # Math.
+    math_data = None
+    if args.math:
+        math_data = _compute_math(waveform, args.math, channels)
+
+    # Plot.
+    if args.plot:
+        _plot_waveform(waveform, channels, math_data, args.math)
+
+    # FFT.
+    if args.fft:
+        _plot_fft(waveform, channels)
+
+# -- decode ----------------------------------------------------------------------------------------
+
+def cmd_decode(args):
+    """Decode a protocol from captured waveform data."""
+    from scopetools.export import load
+    from scopetools.decode.uart import decode_uart, auto_detect_baud, format_decoded
+
+    # Load waveform.
+    if args.input:
+        waveform = load(args.input)
+    else:
+        # Live capture.
+        scope, bus = get_scope(args)
+        scope.configure_channel(args.channel, range_v=args.range)
+        waveform = scope.capture([args.channel], args.samples, args.downsampling)
+        bus.close()
+
+    voltage = waveform.voltage(args.channel)
+
+    # Auto-detect baud rate if not specified.
+    baud = args.baud
+    if baud == 0:
+        baud = auto_detect_baud(voltage, waveform.sample_rate)
+        print(f"Auto-detected baud rate: {baud}")
+
+    if baud == 0:
+        print("Error: Could not detect baud rate. Specify with --baud.")
+        sys.exit(1)
+
+    # Decode.
+    frames = decode_uart(
+        voltage,
+        waveform.sample_rate,
+        baud,
+        data_bits=args.data_bits,
+        parity=args.parity if args.parity != "none" else None,
+        stop_bits=args.stop_bits,
+    )
+
+    print(f"Decoded {len(frames)} UART frames at {baud} baud:")
+    print(format_decoded(frames, mode=args.format))
+
+    # Also show ASCII if in hex mode.
+    if args.format == "hex" and frames:
+        print(f"\nASCII: {format_decoded(frames, mode='ascii')}")
 
 # -- gui -------------------------------------------------------------------------------------------
 
@@ -168,6 +320,8 @@ def main():
     p_capture.add_argument("--center",       action="store_true", help="Auto-center with offset DAC.")
     p_capture.add_argument("--output", "-o", default=None,    help="Export file (format from extension: .csv, .vcd, .sr, .npz, .wav).")
     p_capture.add_argument("--plot",         action="store_true", help="Plot captured data with matplotlib.")
+    p_capture.add_argument("--fft",          action="store_true", help="Plot FFT spectrum with matplotlib.")
+    p_capture.add_argument("--math",         default=None,    help="Math channel expression: '0-1', '0+1', '0*1'.")
     p_capture.set_defaults(func=cmd_capture)
 
     # demo.
@@ -177,8 +331,43 @@ def main():
     p_demo.add_argument("--downsampling", default=1,       type=int,   help="Downsampling ratio (default: 1).")
     p_demo.add_argument("--range",        default=10.0,    type=float, help="Voltage range (default: 10.0).")
     p_demo.add_argument("--output", "-o", default=None,    help="Export file.")
-    p_demo.add_argument("--plot",         action="store_true", default=True, help="Plot (default: True).")
+    p_demo.add_argument("--plot",         action=argparse.BooleanOptionalAction, default=True, help="Plot (default: True).")
+    p_demo.add_argument("--fft",          action="store_true", help="Plot FFT spectrum.")
+    p_demo.add_argument("--math",         default=None,    help="Math channel expression.")
+    # Per-channel signal configuration.
+    for ch in range(4):
+        p_demo.add_argument(f"--ch{ch}-signal", default=None,
+            help=f"CH{ch} signal type: sine, square, triangle, sawtooth, noise, dc.")
+        p_demo.add_argument(f"--ch{ch}-freq",   default=None, type=float,
+            help=f"CH{ch} signal frequency in Hz.")
+        p_demo.add_argument(f"--ch{ch}-amp",    default=None, type=float,
+            help=f"CH{ch} signal amplitude (0.0-1.0).")
     p_demo.set_defaults(func=cmd_demo, ip="127.0.0.1", port=1234)
+
+    # load.
+    p_load = subparsers.add_parser("load", help="Load and view a saved waveform")
+    p_load.add_argument("file",                              help="Waveform file to load (.npz).")
+    p_load.add_argument("--output", "-o", default=None,      help="Re-export to different format.")
+    p_load.add_argument("--plot",         action="store_true", help="Plot waveform.")
+    p_load.add_argument("--fft",          action="store_true", help="Plot FFT spectrum.")
+    p_load.add_argument("--math",         default=None,      help="Math channel expression.")
+    p_load.set_defaults(func=cmd_load)
+
+    # decode.
+    p_decode = subparsers.add_parser("decode", help="Decode protocol from waveform")
+    add_common_args(p_decode)
+    p_decode.add_argument("protocol",                           help="Protocol: uart.")
+    p_decode.add_argument("--input", "-i",  default=None,       help="Input waveform file (.npz). If omitted, captures live.")
+    p_decode.add_argument("--channel",      default=0, type=int, help="Channel to decode (default: 0).")
+    p_decode.add_argument("--baud",         default=0, type=int, help="Baud rate (0 = auto-detect).")
+    p_decode.add_argument("--data-bits",    default=8, type=int, help="Data bits (default: 8).")
+    p_decode.add_argument("--parity",       default="none",     help="Parity: none, even, odd (default: none).")
+    p_decode.add_argument("--stop-bits",    default=1, type=int, help="Stop bits (default: 1).")
+    p_decode.add_argument("--format",       default="both",     help="Output format: hex, ascii, both (default: both).")
+    p_decode.add_argument("--samples",      default=100000, type=int, help="Samples for live capture (default: 100000).")
+    p_decode.add_argument("--downsampling", default=1,      type=int, help="Downsampling for live capture.")
+    p_decode.add_argument("--range",        default=10.0, type=float, help="Voltage range for live capture.")
+    p_decode.set_defaults(func=cmd_decode)
 
     # gui.
     p_gui = subparsers.add_parser("gui", help="Launch oscilloscope GUI")
