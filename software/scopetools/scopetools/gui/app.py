@@ -29,6 +29,10 @@ from scopetools.gui.reference_panel import ReferencePanel
 from scopetools.gui.mask_panel import MaskPanel
 from scopetools.gui.recorder_panel import RecorderPanel
 from scopetools.gui.export_panel import ExportPanel
+from scopetools.gui.jitter_panel import JitterPanel
+from scopetools.gui.trending_panel import TrendingPanel
+from scopetools.gui.search_panel import SearchPanel
+from scopetools.gui.notebook_panel import NotebookPanel
 
 # Scope GUI Application ---------------------------------------------------------------------------
 
@@ -175,6 +179,12 @@ class ScopeApp:
                 with dpg.tab(label=" Eye "):
                     self.eye_diagram = EyeDiagram(CHANNEL_COLORS)
                     self.eye_diagram.create(height=490)
+                with dpg.tab(label=" Jitter "):
+                    self.jitter_panel = JitterPanel(CHANNEL_COLORS)
+                    self.jitter_panel.create(height=490)
+                with dpg.tab(label=" Trend "):
+                    self.trending_panel = TrendingPanel()
+                    self.trending_panel.create(height=490)
                 with dpg.tab(label=" Zoom "):
                     self.zoom_plot = ZoomPlot(CHANNEL_COLORS)
                     self.zoom_plot.create(overview_h=160, detail_h=310)
@@ -222,13 +232,19 @@ class ScopeApp:
                 with dpg.tab(label="Analyze"):
                     with dpg.group(horizontal=True):
                         self.reference_panel = ReferencePanel(self._get_waveform)
-                        self.reference_panel.create(width=230, height=CTRL_H)
-                        dpg.add_spacer(width=4)
+                        self.reference_panel.create(width=200, height=CTRL_H)
+                        dpg.add_spacer(width=3)
                         self.mask_panel = MaskPanel(self._get_waveform)
-                        self.mask_panel.create(width=250, height=CTRL_H)
-                        dpg.add_spacer(width=4)
+                        self.mask_panel.create(width=210, height=CTRL_H)
+                        dpg.add_spacer(width=3)
                         self.recorder_panel = RecorderPanel()
-                        self.recorder_panel.create(width=280, height=CTRL_H)
+                        self.recorder_panel.create(width=240, height=CTRL_H)
+                        dpg.add_spacer(width=3)
+                        self.search_panel = SearchPanel()
+                        self.search_panel.create(width=350, height=CTRL_H)
+                        dpg.add_spacer(width=3)
+                        self.notebook_panel = NotebookPanel(self._get_waveform)
+                        self.notebook_panel.create(width=350, height=CTRL_H)
 
                 with dpg.tab(label="File"):
                     with dpg.group(horizontal=True):
@@ -445,6 +461,8 @@ class ScopeApp:
         self.histogram_plot.update(waveform)
         self.spectrogram_plot.update(waveform)
         self.eye_diagram.update(waveform)
+        self.jitter_panel.update(waveform)
+        self.trending_panel.update(waveform)
         self.measurements_panel.update(waveform)
         self.waveform_plot.update_info_bar(
             self.channel_panels, self._get_timebase_str(), self._get_trigger_str())
@@ -454,6 +472,10 @@ class ScopeApp:
         upper, lower = self.mask_panel.get_mask_bounds(waveform)
         self.waveform_plot.update_mask(waveform, upper, lower)
         self.mask_panel.test(waveform)
+
+        # Wire search button.
+        if hasattr(self, 'search_panel'):
+            self.search_panel._on_search_cb = lambda: self.search_panel.search_waveform(waveform)
 
     # Update Loop ----------------------------------------------------------------------------------
 
