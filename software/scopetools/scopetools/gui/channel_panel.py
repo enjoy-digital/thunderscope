@@ -10,29 +10,28 @@ import dearpygui.dearpygui as dpg
 
 # Channel Panel ------------------------------------------------------------------------------------
 
-# V/div steps in 1-2-5 sequence (full-scale range = v_div * 8 divs).
+# V/div steps in 1-2-5 sequence.
 VDIV_STEPS = [
-    ("5mV",   0.005), ("10mV",  0.010), ("20mV",  0.020),
-    ("50mV",  0.050), ("100mV", 0.100), ("200mV", 0.200), ("500mV", 0.500),
-    ("1V",    1.0),   ("2V",    2.0),   ("5V",    5.0),
-    ("10V",  10.0),   ("20V",  20.0),   ("50V",  50.0),   ("100V", 100.0),
+    ("5 mV",   0.005), ("10 mV",  0.010), ("20 mV",  0.020),
+    ("50 mV",  0.050), ("100 mV", 0.100), ("200 mV", 0.200), ("500 mV", 0.500),
+    ("1 V",    1.0),   ("2 V",    2.0),   ("5 V",    5.0),
+    ("10 V",  10.0),   ("20 V",  20.0),   ("50 V",  50.0),   ("100 V", 100.0),
 ]
 
-# Maps for legacy compatibility.
 RANGE_OPTIONS = [label for label, _ in VDIV_STEPS]
-RANGE_VALUES = {label: val * 8.0 for label, val in VDIV_STEPS}  # Full-scale = v_div * 8.
+RANGE_VALUES = {label: val * 8.0 for label, val in VDIV_STEPS}
 
 PROBE_OPTIONS = ["1x", "10x", "100x"]
 PROBE_VALUES  = {"1x": 1.0, "10x": 10.0, "100x": 100.0}
 
 class ChannelPanel:
-    """Per-channel control panel with +/- V/div buttons like a real scope."""
+    """Per-channel control panel matching real scope layout."""
     def __init__(self, ch, color, on_changed_callback):
         self.ch = ch
         self.color = color
         self.on_changed = on_changed_callback
         self.enabled = (ch == 0)
-        self._vdiv_index = 6   # Default: 500mV/div (range=4V, good for demo signals).
+        self._vdiv_index = 6   # Default: 500 mV/div.
         self.coupling = "dc"
         self.bwl = "full"
         self.offset = 0.0
@@ -56,61 +55,56 @@ class ChannelPanel:
 
     def create(self, width=195, height=160):
         with dpg.child_window(width=width, height=height, tag=f"ch_panel_{self.ch}"):
-            # Header.
+            # Row 1: Channel name + On/Off + Coupling.
             with dpg.group(horizontal=True):
                 dpg.add_text(f"CH{self.ch + 1}", color=self.color)
-                dpg.add_spacer(width=5)
-                cb = dpg.add_checkbox(
-                    label="On", default_value=self.enabled,
-                    tag=f"ch{self.ch}_enable", callback=self._on_enable)
-                with dpg.tooltip(cb):
-                    dpg.add_text("Enable/disable channel")
-
-            dpg.add_separator()
-
-            # V/div with +/- buttons.
-            with dpg.group(horizontal=True):
-                b = dpg.add_button(label="-", callback=self._on_vdiv_down, width=22,
-                                   tag=f"ch{self.ch}_vdiv_down")
-                with dpg.tooltip(b):
-                    dpg.add_text("Decrease V/div (zoom in)")
-
-                dpg.add_text(f"{self.v_div_label}/div",
-                             tag=f"ch{self.ch}_vdiv_display",
-                             color=(255, 255, 255))
-
-                b = dpg.add_button(label="+", callback=self._on_vdiv_up, width=22,
-                                   tag=f"ch{self.ch}_vdiv_up")
-                with dpg.tooltip(b):
-                    dpg.add_text("Increase V/div (zoom out)")
-
                 dpg.add_spacer(width=3)
-                p = dpg.add_combo(
-                    PROBE_OPTIONS, default_value="1x", label="",
-                    tag=f"ch{self.ch}_probe", callback=self._on_probe, width=42)
-                with dpg.tooltip(p):
-                    dpg.add_text("Probe attenuation")
-
-            # Coupling + BWL.
-            with dpg.group(horizontal=True):
+                dpg.add_checkbox(
+                    label="", default_value=self.enabled,
+                    tag=f"ch{self.ch}_enable", callback=self._on_enable)
+                dpg.add_spacer(width=6)
                 c = dpg.add_combo(
                     ["DC", "AC"], default_value="DC", label="",
                     tag=f"ch{self.ch}_coupling", callback=self._on_coupling, width=40)
                 with dpg.tooltip(c):
-                    dpg.add_text("DC: all signals / AC: blocks DC offset")
+                    dpg.add_text("Input coupling")
+                dpg.add_spacer(width=3)
+                p = dpg.add_combo(
+                    PROBE_OPTIONS, default_value="1x", label="",
+                    tag=f"ch{self.ch}_probe", callback=self._on_probe, width=38)
+                with dpg.tooltip(p):
+                    dpg.add_text("Probe attenuation")
 
+            dpg.add_separator()
+
+            # Row 2: V/div with [-] value [+].
+            with dpg.group(horizontal=True):
+                dpg.add_button(label="-", callback=self._on_vdiv_down, width=25,
+                               tag=f"ch{self.ch}_vdiv_down")
+                dpg.add_spacer(width=4)
+                dpg.add_text(f"{self.v_div_label}/div",
+                             tag=f"ch{self.ch}_vdiv_display",
+                             color=self.color)
+                dpg.add_spacer(width=4)
+                dpg.add_button(label="+", callback=self._on_vdiv_up, width=25,
+                               tag=f"ch{self.ch}_vdiv_up")
+
+            dpg.add_spacer(height=2)
+
+            # Row 3: BWL + Offset.
+            with dpg.group(horizontal=True):
                 b = dpg.add_combo(
-                    ["Full", "20MHz"], default_value="Full", label="",
-                    tag=f"ch{self.ch}_bwl", callback=self._on_bwl, width=55)
+                    ["Full BW", "20 MHz"], default_value="Full BW", label="",
+                    tag=f"ch{self.ch}_bwl", callback=self._on_bwl, width=65)
                 with dpg.tooltip(b):
                     dpg.add_text("Bandwidth limit")
+                dpg.add_spacer(width=5)
+                dpg.add_text("Pos:", color=(100, 100, 100))
 
-            # Vertical offset.
-            o = dpg.add_slider_float(
-                label="Pos", default_value=0.0, min_value=-5.0, max_value=5.0,
-                tag=f"ch{self.ch}_offset", callback=self._on_offset, width=80)
-            with dpg.tooltip(o):
-                dpg.add_text("Vertical position offset (V)")
+            dpg.add_slider_float(
+                label="", default_value=0.0, min_value=-5.0, max_value=5.0,
+                tag=f"ch{self.ch}_offset", callback=self._on_offset, width=-1,
+                format="%.2f V")
 
     def _on_enable(self, sender, value):
         self.enabled = value
@@ -139,7 +133,7 @@ class ChannelPanel:
         self.on_changed()
 
     def _on_bwl(self, sender, value):
-        self.bwl = "full" if value == "Full" else "20mhz"
+        self.bwl = "full" if value == "Full BW" else "20mhz"
         self.on_changed()
 
     def _on_offset(self, sender, value):

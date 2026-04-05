@@ -155,16 +155,10 @@ class WaveformPlot:
         for ch in range(4):
             panel = channel_panels.get(ch)
             if panel and panel.enabled:
-                # V/div display.
-                range_v = panel.range_v
-                v_div = range_v / 8.0
-                if v_div >= 1.0:
-                    v_str = f"{v_div:.1f}V"
-                else:
-                    v_str = f"{v_div*1e3:.0f}mV"
                 coupling = panel.coupling.upper()
+                probe = f" {int(panel.probe)}x" if panel.probe > 1 else ""
                 dpg.set_value(f"info_ch{ch}",
-                    f"CH{ch+1}: {v_str}/div {coupling}")
+                    f"CH{ch+1}: {panel.v_div_label}/div {coupling}{probe}")
             else:
                 dpg.set_value(f"info_ch{ch}", f"CH{ch+1}: OFF")
 
