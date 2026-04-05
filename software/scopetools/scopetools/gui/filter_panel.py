@@ -26,8 +26,8 @@ class FilterPanel:
     def __init__(self):
         self.filter = DigitalFilter()
 
-    def create(self):
-        with dpg.child_window(width=180, height=140):
+    def create(self, width=220, height=160):
+        with dpg.child_window(width=width, height=height):
             dpg.add_text("Filter", color=(100, 180, 255))
             dpg.add_separator()
 

@@ -25,10 +25,10 @@ class WaveformPlot:
         self._first_update = True
         self._history = {ch: [] for ch in range(4)}
 
-    def create(self):
+    def create(self, height=520):
         """Create the plot widget."""
         with dpg.plot(label="Waveform", tag="waveform_plot",
-                      height=400, width=-1, anti_aliased=True):
+                      height=height, width=-1, anti_aliased=True):
             self.x_axis = dpg.add_plot_axis(dpg.mvXAxis, label="Time (us)", tag="x_axis")
             self.y_axis = dpg.add_plot_axis(dpg.mvYAxis, label="Voltage (V)", tag="y_axis")
 

@@ -17,8 +17,8 @@ class TriggerPanel:
     def __init__(self):
         self.trigger = SoftwareTrigger()
 
-    def create(self):
-        with dpg.child_window(width=200, height=170):
+    def create(self, width=220, height=160):
+        with dpg.child_window(width=width, height=height):
             dpg.add_text("Trigger", color=(100, 180, 255))
             dpg.add_separator()
 

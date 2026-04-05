@@ -17,8 +17,8 @@ class AcquirePanel:
     def __init__(self):
         self.processor = AcquisitionProcessor()
 
-    def create(self):
-        with dpg.child_window(width=160, height=120):
+    def create(self, width=175, height=160):
+        with dpg.child_window(width=width, height=height):
             dpg.add_text("Acquire", color=(100, 180, 255))
             dpg.add_separator()
 

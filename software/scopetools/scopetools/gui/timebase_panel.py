@@ -20,8 +20,8 @@ class TimebasePanel:
         self.n_samples = 10000
         self.downsampling = 1
 
-    def create(self):
-        with dpg.child_window(width=200, height=120):
+    def create(self, width=210, height=160):
+        with dpg.child_window(width=width, height=height):
             dpg.add_text("Timebase", color=(100, 180, 255))
             dpg.add_separator()
 

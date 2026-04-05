@@ -20,8 +20,8 @@ class MaskPanel:
         self.enabled = False
         self.tolerance = 10.0
 
-    def create(self):
-        with dpg.child_window(width=170, height=140):
+    def create(self, width=195, height=160):
+        with dpg.child_window(width=width, height=height):
             dpg.add_text("Mask Test", color=(100, 180, 255))
             dpg.add_separator()
 

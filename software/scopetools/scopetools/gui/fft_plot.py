@@ -20,7 +20,7 @@ class FFTPlot:
         self.series_tags = {}
         self.window = "hanning"
 
-    def create(self):
+    def create(self, height=520):
         """Create the FFT plot widget."""
         with dpg.group():
             # Window selector.
@@ -35,7 +35,7 @@ class FFTPlot:
                 )
 
             with dpg.plot(label="FFT Spectrum", tag="fft_plot",
-                          height=380, width=-1, anti_aliased=True):
+                          height=height - 25, width=-1, anti_aliased=True):
                 self.x_axis = dpg.add_plot_axis(dpg.mvXAxis, label="Frequency", tag="fft_x_axis")
                 dpg.set_axis_limits_constraints("fft_x_axis", 0, float("inf"))
                 self.y_axis = dpg.add_plot_axis(dpg.mvYAxis, label="Magnitude (dB)", tag="fft_y_axis")

@@ -17,8 +17,8 @@ class RecorderPanel:
     def __init__(self):
         self.recorder = WaveformRecorder()
 
-    def create(self):
-        with dpg.child_window(width=200, height=140):
+    def create(self, width=230, height=160):
+        with dpg.child_window(width=width, height=height):
             dpg.add_text("Recorder", color=(100, 180, 255))
             dpg.add_separator()
 

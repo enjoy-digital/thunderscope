@@ -49,8 +49,8 @@ class MeasurementsPanel:
         self.channel_colors = channel_colors
         self.displayed = list(DEFAULT_DISPLAY)
 
-    def create(self):
-        with dpg.child_window(width=300, height=170, tag="meas_panel"):
+    def create(self, width=400, height=160):
+        with dpg.child_window(width=width, height=height, tag="meas_panel"):
             dpg.add_text("Measurements", color=(100, 180, 255))
             dpg.add_separator()
 

@@ -17,8 +17,8 @@ class ReferencePanel:
         self.refs = {1: None, 2: None}       # Stored reference waveforms.
         self.show = {1: False, 2: False}      # Display on/off.
 
-    def create(self):
-        with dpg.child_window(width=160, height=120):
+    def create(self, width=180, height=160):
+        with dpg.child_window(width=width, height=height):
             dpg.add_text("Reference", color=(100, 180, 255))
             dpg.add_separator()
 

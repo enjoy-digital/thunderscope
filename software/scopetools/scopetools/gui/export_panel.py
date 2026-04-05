@@ -25,7 +25,9 @@ class ExportPanel:
         self.load_waveform = load_waveform_fn
         self._pending_format = None
 
-    def create(self):
+    def create(self, width=195, height=160):
+        self._width = width
+        self._height = height
         # Save file dialog.
         with dpg.file_dialog(
             directory_selector=False,
@@ -53,7 +55,7 @@ class ExportPanel:
             dpg.add_file_extension(".npz",  color=(0, 200, 255, 255))
 
         # Panel UI.
-        with dpg.child_window(width=180, height=170):
+        with dpg.child_window(width=self._width, height=self._height):
             dpg.add_text("Export / Load", color=(100, 180, 255))
             dpg.add_separator()
 

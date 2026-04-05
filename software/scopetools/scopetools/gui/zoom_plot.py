@@ -20,15 +20,16 @@ class ZoomPlot:
         self.zoom_start = 0.0   # Start of zoom region (us).
         self.zoom_end = 1.0     # End of zoom region (us).
 
-    def create(self):
+    def create(self, overview_h=180, detail_h=320):
         """Create the zoom widget with overview + detail plots."""
+        self._detail_h = detail_h
         with dpg.group():
             dpg.add_text("Drag the markers on the overview to select zoom region",
                          color=(120, 120, 120))
 
             # Overview plot (compact).
             with dpg.plot(label="Overview", tag="zoom_overview",
-                          height=150, width=-1, anti_aliased=True):
+                          height=overview_h, width=-1, anti_aliased=True):
                 self.ov_x = dpg.add_plot_axis(dpg.mvXAxis, label="Time (us)", tag="zoom_ov_x")
                 self.ov_y = dpg.add_plot_axis(dpg.mvYAxis, label="V", tag="zoom_ov_y")
 
@@ -53,7 +54,7 @@ class ZoomPlot:
 
             # Detail plot (larger).
             with dpg.plot(label="Zoom Detail", tag="zoom_detail",
-                          height=250, width=-1, anti_aliased=True):
+                          height=self._detail_h, width=-1, anti_aliased=True):
                 self.det_x = dpg.add_plot_axis(dpg.mvXAxis, label="Time (us)", tag="zoom_det_x")
                 self.det_y = dpg.add_plot_axis(dpg.mvYAxis, label="Voltage (V)", tag="zoom_det_y")
 

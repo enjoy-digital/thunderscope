@@ -21,8 +21,8 @@ class MathPanel:
         self.ch_a = 0
         self.ch_b = 1
 
-    def create(self):
-        with dpg.child_window(width=180, height=120):
+    def create(self, width=195, height=160):
+        with dpg.child_window(width=width, height=height):
             dpg.add_text("Math", color=(255, 255, 255))
             dpg.add_separator()
 

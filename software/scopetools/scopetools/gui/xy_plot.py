@@ -22,8 +22,9 @@ class XYPlot:
         self.persistence = False
         self._history = []
 
-    def create(self):
+    def create(self, height=520):
         """Create the XY plot widget."""
+        self._height = height
         with dpg.group():
             with dpg.group(horizontal=True):
                 dpg.add_text("X:")
@@ -50,7 +51,7 @@ class XYPlot:
                 )
 
             with dpg.plot(label="XY", tag="xy_plot",
-                          height=380, width=-1, anti_aliased=True,
+                          height=self._height - 25, width=-1, anti_aliased=True,
                           equal_aspects=True):
                 self.x_axis = dpg.add_plot_axis(dpg.mvXAxis, label="X (V)", tag="xy_x_axis")
                 self.y_axis = dpg.add_plot_axis(dpg.mvYAxis, label="Y (V)", tag="xy_y_axis")

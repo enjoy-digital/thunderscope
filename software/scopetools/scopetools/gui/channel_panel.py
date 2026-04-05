@@ -34,10 +34,10 @@ class ChannelPanel:
         self.bwl = "full"
         self.offset = 0.0
 
-    def create(self):
+    def create(self, width=195, height=160):
         """Create the channel panel widget."""
         r, g, b, a = self.color
-        with dpg.child_window(width=150, height=200, tag=f"ch_panel_{self.ch}"):
+        with dpg.child_window(width=width, height=height, tag=f"ch_panel_{self.ch}"):
             # Channel header with color.
             dpg.add_text(f"CH {self.ch + 1}", color=self.color)
             dpg.add_separator()
