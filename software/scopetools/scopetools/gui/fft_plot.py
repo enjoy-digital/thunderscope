@@ -32,6 +32,7 @@ class FFTPlot:
         # Trace averaging: accumulate last N FFT frames for stable display.
         self._trace_accum = {}   # {ch: list of mag_db arrays}
         self._trace_depth = 16   # Number of frames to average.
+        self._x_fitted = False   # Only auto-fit X axis once.
 
     def create(self, height=520):
         with dpg.group():
@@ -102,6 +103,7 @@ class FFTPlot:
         self._peak_hold.clear()
         self._smooth_peaks.clear()
         self._trace_accum.clear()
+        self._x_fitted = False
 
     def update(self, waveform):
         if waveform is None:
@@ -148,8 +150,17 @@ class FFTPlot:
         # Update peak markers.
         self._update_peak_markers(all_peaks)
 
-        dpg.fit_axis_data("fft_x_axis")
-        dpg.fit_axis_data("fft_y_axis")
+        # Lock Y axis to a fixed range (like a real spectrum analyzer).
+        # Signal peaks are typically 0 to -20dB, noise floor -60 to -100dB.
+        try:
+            dpg.set_axis_limits("fft_y_axis", -100, 10)
+        except Exception:
+            pass
+
+        # Only fit X axis on first update, then lock.
+        if not self._x_fitted:
+            dpg.fit_axis_data("fft_x_axis")
+            self._x_fitted = True
 
     def _smooth_trace(self, ch, mag_db):
         """Average the last N FFT frames for a stable display.
