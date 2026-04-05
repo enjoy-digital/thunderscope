@@ -32,7 +32,7 @@ class ChannelPanel:
         self.color = color
         self.on_changed = on_changed_callback
         self.enabled = (ch == 0)
-        self._vdiv_index = 9   # Default: 5V/div (range=40V).
+        self._vdiv_index = 6   # Default: 500mV/div (range=4V, good for demo signals).
         self.coupling = "dc"
         self.bwl = "full"
         self.offset = 0.0

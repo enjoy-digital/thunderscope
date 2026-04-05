@@ -612,6 +612,11 @@ class ScopeApp:
         # Restore last session.
         self._load_session()
         self._on_channel_changed()
+
+        # In demo mode, run auto-setup to get a good initial display.
+        if self._is_demo:
+            self._on_auto_setup()
+
         self._on_run()
 
         # Welcome overlay on first launch.

@@ -34,7 +34,7 @@ class TimebasePanel:
     """Timebase with +/- step buttons like a real scope knob."""
     def __init__(self, on_changed_callback):
         self.on_changed = on_changed_callback
-        self._step_index = 9  # Default: 1us/div.
+        self._step_index = 15  # Default: 200us/div (shows ~2 periods of 1kHz).
         self.n_samples = 10000
         self.downsampling = 1
         self._recompute()
