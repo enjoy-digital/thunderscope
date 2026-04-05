@@ -28,7 +28,10 @@ class FFTPlot:
         self._freq_unit = "kHz"
         # Smoothed peak tracking.
         self._smooth_peaks = []  # List of (freq_hz, mag_db) smoothed.
-        self._peak_alpha = 0.15  # Smoothing factor (0=frozen, 1=instant).
+        self._peak_alpha = 0.15  # Peak smoothing factor.
+        # Trace smoothing: exponential moving average on displayed FFT.
+        self._trace_smooth = {}  # {ch: smoothed mag_db array}
+        self._trace_alpha = 0.3  # Trace smoothing (0=frozen, 1=instant).
 
     def create(self, height=520):
         with dpg.group():
@@ -98,6 +101,7 @@ class FFTPlot:
         self._avg_count = 0
         self._peak_hold.clear()
         self._smooth_peaks.clear()
+        self._trace_smooth.clear()
 
     def update(self, waveform):
         if waveform is None:
@@ -110,8 +114,11 @@ class FFTPlot:
             if ch in waveform.raw_data:
                 freqs, mag_db = waveform.fft(ch, window=self.window)
 
-                # Apply averaging.
+                # Apply user-selected averaging (RMS / Peak Hold).
                 mag_display = self._apply_averaging(ch, mag_db)
+
+                # Apply trace smoothing (always on, reduces flicker).
+                mag_display = self._smooth_trace(ch, mag_display)
 
                 # Frequency scale.
                 max_freq = freqs[-1] if len(freqs) > 0 else 1
@@ -143,6 +150,15 @@ class FFTPlot:
 
         dpg.fit_axis_data("fft_x_axis")
         dpg.fit_axis_data("fft_y_axis")
+
+    def _smooth_trace(self, ch, mag_db):
+        """Apply lightweight exponential smoothing to the FFT trace."""
+        alpha = self._trace_alpha
+        if ch not in self._trace_smooth or len(self._trace_smooth[ch]) != len(mag_db):
+            self._trace_smooth[ch] = mag_db.copy()
+        else:
+            self._trace_smooth[ch] = self._trace_smooth[ch] * (1 - alpha) + mag_db * alpha
+        return self._trace_smooth[ch]
 
     def _apply_averaging(self, ch, mag_db):
         """Apply spectral averaging."""
