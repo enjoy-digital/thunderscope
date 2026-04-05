@@ -343,34 +343,50 @@ class ScopeApp:
             v = waveform.voltage(0)
             vpp = float(v.max() - v.min())
 
-            from scopetools.gui.channel_panel import RANGE_VALUES
-            best_label, best_range = "10V", 80.0
-            for label, rv in sorted(RANGE_VALUES.items(), key=lambda x: x[1]):
-                if rv / 8.0 * 8 > vpp * 1.2:
-                    best_label, best_range = label, rv
+            from scopetools.gui.channel_panel import VDIV_STEPS
+            # Find best V/div that fits the signal.
+            best_vdiv_idx = len(VDIV_STEPS) - 1
+            for idx, (label, vdiv) in enumerate(VDIV_STEPS):
+                if vdiv * 8 > vpp * 1.2:  # 20% margin.
+                    best_vdiv_idx = idx
                     break
 
             trig_level = float((v.max() + v.min()) / 2)
 
+            # Auto-timebase: try to show ~3 periods.
             centered = v - np.mean(v)
             crossings = np.where(np.diff(np.signbit(centered)))[0]
             rising = [c for c in crossings if c+1 < len(centered) and centered[c] < 0]
             if len(rising) >= 2:
-                period_s = np.mean(np.diff(rising))
-                target = int(period_s * 3)
-                from scopetools.gui.timebase_panel import SAMPLE_PRESETS
-                self.n_samples = min(SAMPLE_PRESETS, key=lambda n: abs(n - target))
-                dpg.set_value("tb_samples", str(self.n_samples))
+                period_s = np.mean(np.diff(rising)) / waveform.sample_rate
+                target_timediv = period_s * 3 / 10  # 3 periods in 10 divs.
+                from scopetools.gui.timebase_panel import TIME_DIV_STEPS
+                best_tb_idx = 0
+                for idx, (label, td) in enumerate(TIME_DIV_STEPS):
+                    if td >= target_timediv:
+                        best_tb_idx = idx
+                        break
+                self.timebase_panel._step_index = best_tb_idx
+                self.timebase_panel._recompute()
+                self.timebase_panel._update_display()
+                self.n_samples = self.timebase_panel.n_samples
+                self.downsampling = self.timebase_panel.downsampling
 
+            # Apply channel settings.
             self.channel_panels[0].enabled = True
-            self.channel_panels[0].range_v = best_range
+            self.channel_panels[0]._vdiv_index = best_vdiv_idx
             dpg.set_value("ch0_enable", True)
-            dpg.set_value("ch0_range", best_label)
+            dpg.set_value("ch0_vdiv_display", f"{VDIV_STEPS[best_vdiv_idx][0]}/div")
+
             self.trigger_panel.trigger.level = trig_level
             dpg.set_value("trig_level", trig_level)
             self.waveform_plot.set_trigger_level(trig_level)
             self._on_channel_changed()
-            dpg.set_value("status_text", f"Auto: {best_label}/div, trig={trig_level:.2f}V")
+
+            vdiv_label = VDIV_STEPS[best_vdiv_idx][0]
+            tb_label = self.timebase_panel.time_div_label
+            dpg.set_value("status_text",
+                f"Auto: {vdiv_label}/div, {tb_label}/div, trig={trig_level:.2f}V")
         except Exception as e:
             dpg.set_value("status_text", f"Auto failed: {e}")
         if was_running:
