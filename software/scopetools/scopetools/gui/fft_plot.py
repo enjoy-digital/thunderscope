@@ -26,6 +26,9 @@ class FFTPlot:
         self._peak_hold = {}     # {ch: peak hold magnitude array}
         self._freq_scale = 1e-3
         self._freq_unit = "kHz"
+        # Smoothed peak tracking.
+        self._smooth_peaks = []  # List of (freq_hz, mag_db) smoothed.
+        self._peak_alpha = 0.15  # Smoothing factor (0=frozen, 1=instant).
 
     def create(self, height=520):
         with dpg.group():
@@ -94,6 +97,7 @@ class FFTPlot:
         self._avg_accum.clear()
         self._avg_count = 0
         self._peak_hold.clear()
+        self._smooth_peaks.clear()
 
     def update(self, waveform):
         if waveform is None:
@@ -169,39 +173,82 @@ class FFTPlot:
         return mag_db
 
     def _find_peaks(self, freqs, mag_db, n_peaks=5):
-        """Find top N spectral peaks."""
+        """Find top N spectral peaks with prominence filtering."""
         if len(mag_db) < 5:
             return []
 
-        # Simple peak detection: local maxima above neighbors.
+        # Noise floor estimate: median of the spectrum.
+        noise_floor = float(np.median(mag_db))
+        min_prominence = 10.0  # Peak must be >10dB above noise floor.
+
+        # Local maxima with prominence check.
         peaks = []
         for i in range(2, len(mag_db) - 2):
             if (mag_db[i] > mag_db[i-1] and mag_db[i] > mag_db[i+1] and
                 mag_db[i] > mag_db[i-2] and mag_db[i] > mag_db[i+2]):
-                peaks.append((freqs[i], float(mag_db[i])))
+                prominence = mag_db[i] - noise_floor
+                if prominence >= min_prominence:
+                    peaks.append((freqs[i], float(mag_db[i])))
 
-        # Sort by magnitude (highest first).
         peaks.sort(key=lambda p: p[1], reverse=True)
         return peaks[:n_peaks]
 
     def _update_peak_markers(self, peaks):
-        """Update peak annotation markers on the plot."""
+        """Update peak markers with exponential smoothing for stable readout."""
+        alpha = self._peak_alpha
+
+        # Match new peaks to existing smoothed peaks by nearest frequency.
+        if not self._smooth_peaks or not peaks:
+            self._smooth_peaks = list(peaks[:MAX_PEAKS])
+        else:
+            new_smooth = []
+            used = set()
+            for sf, sm in self._smooth_peaks:
+                # Find closest new peak.
+                best_j = -1
+                best_dist = float("inf")
+                for j, (nf, nm) in enumerate(peaks):
+                    if j not in used:
+                        dist = abs(nf - sf)
+                        if dist < best_dist:
+                            best_dist = dist
+                            best_j = j
+                # Smooth toward matched peak, or fade out if no match.
+                if best_j >= 0 and best_dist < sf * 0.3:  # Within 30% of freq.
+                    nf, nm = peaks[best_j]
+                    used.add(best_j)
+                    new_smooth.append((sf + alpha * (nf - sf),
+                                       sm + alpha * (nm - sm)))
+                else:
+                    new_smooth.append((sf, sm - 2.0))  # Fade magnitude.
+
+            # Add unmatched new peaks.
+            for j, (nf, nm) in enumerate(peaks):
+                if j not in used and len(new_smooth) < MAX_PEAKS:
+                    new_smooth.append((nf, nm))
+
+            # Remove faded peaks and sort.
+            new_smooth = [(f, m) for f, m in new_smooth if m > -150]
+            new_smooth.sort(key=lambda p: p[1], reverse=True)
+            self._smooth_peaks = new_smooth[:MAX_PEAKS]
+
+        # Render markers.
         for i in range(MAX_PEAKS):
             tag = f"fft_peak_{i}"
-            if i < len(peaks):
-                freq, mag = peaks[i]
-                freq_scaled = freq * self._freq_scale
-                label = f"P{i+1}: {freq_scaled:.1f}{self._freq_unit} ({mag:.1f}dB)"
-                dpg.set_value(tag, (freq_scaled, mag))
+            if i < len(self._smooth_peaks):
+                freq, mag = self._smooth_peaks[i]
+                fs = freq * self._freq_scale
+                label = f"P{i+1}: {fs:.2f} {self._freq_unit} ({mag:.1f} dB)"
+                dpg.set_value(tag, (fs, mag))
                 dpg.configure_item(tag, label=label)
             else:
                 dpg.set_value(tag, (0, -200))
                 dpg.configure_item(tag, label="")
 
         # Summary text.
-        if peaks:
-            parts = [f"P{i+1}:{p[0]*self._freq_scale:.1f}{self._freq_unit}"
-                     for i, p in enumerate(peaks[:3])]
+        if self._smooth_peaks:
+            parts = [f"P{i+1}: {p[0]*self._freq_scale:.2f} {self._freq_unit}"
+                     for i, p in enumerate(self._smooth_peaks[:3])]
             dpg.set_value("fft_peaks_text", "Peaks: " + "  ".join(parts))
         else:
             dpg.set_value("fft_peaks_text", "")
