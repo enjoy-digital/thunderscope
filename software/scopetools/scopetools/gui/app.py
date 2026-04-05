@@ -29,6 +29,8 @@ from scopetools.gui.reference_panel import ReferencePanel
 from scopetools.gui.mask_panel import MaskPanel
 from scopetools.gui.recorder_panel import RecorderPanel
 from scopetools.gui.export_panel import ExportPanel
+from scopetools.gui.density_plot import DensityPlot
+from scopetools.gui.meas_histogram import MeasHistogramPlot
 from scopetools.gui.jitter_panel import JitterPanel
 from scopetools.gui.trending_panel import TrendingPanel
 from scopetools.gui.search_panel import SearchPanel
@@ -175,9 +177,15 @@ class ScopeApp:
                 with dpg.tab(label=" XY "):
                     self.xy_plot = XYPlot()
                     self.xy_plot.create(height=490)
+                with dpg.tab(label=" Density "):
+                    self.density_plot = DensityPlot(CHANNEL_COLORS)
+                    self.density_plot.create(height=490)
                 with dpg.tab(label=" Histogram "):
                     self.histogram_plot = HistogramPlot(CHANNEL_COLORS)
                     self.histogram_plot.create(height=490)
+                with dpg.tab(label=" Meas Hist "):
+                    self.meas_histogram = MeasHistogramPlot()
+                    self.meas_histogram.create(height=490)
                 with dpg.tab(label=" Spectrogram "):
                     self.spectrogram_plot = SpectrogramPlot()
                     self.spectrogram_plot.create(height=490)
@@ -577,6 +585,8 @@ class ScopeApp:
         self.histogram_plot.update(waveform)
         self.spectrogram_plot.update(waveform)
         self.eye_diagram.update(waveform)
+        self.density_plot.update(waveform)
+        self.meas_histogram.update(waveform)
         self.jitter_panel.update(waveform)
         self.trending_panel.update(waveform)
         self.measurements_panel.update(waveform)
