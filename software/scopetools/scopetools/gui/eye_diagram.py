@@ -41,6 +41,8 @@ class EyeDiagram:
                 dpg.add_text("Mbit/s")
                 dpg.add_spacer(width=8)
                 dpg.add_button(label="Clear", callback=self._on_clear)
+                dpg.add_spacer(width=10)
+                dpg.add_text("", tag="eye_info", color=(140, 140, 140))
 
             with dpg.theme() as theme:
                 with dpg.theme_component(dpg.mvPlot):
@@ -68,6 +70,21 @@ class EyeDiagram:
                                                 category=dpg.mvThemeCat_Plots)
                     dpg.bind_item_theme(tag, t)
 
+    def get_capture_override(self):
+        """Return (downsampling, n_samples) for eye diagram capture.
+
+        The eye needs at least 20 samples/bit and ~500 bit periods.
+        """
+        # Required rate = bit_rate * 20 (20 samples per UI).
+        required_rate = self.bit_rate * 20
+        ds = max(1, int(1e9 / required_rate))
+        effective_rate = 1e9 / ds
+        # Capture ~500 bit periods.
+        n_bits = 500
+        duration = n_bits / self.bit_rate
+        n_samples = max(10000, min(100000, int(effective_rate * duration)))
+        return ds, n_samples
+
     def _on_ch(self, sender, value):
         self.channel = int(value[2]) - 1
         self._on_clear()
@@ -92,7 +109,12 @@ class EyeDiagram:
         # Samples per UI (unit interval = 1 bit).
         samples_per_ui = sample_rate / self.bit_rate
         if samples_per_ui < 2:
+            dpg.set_value("eye_info",
+                f"Need faster rate! {sample_rate/1e6:.0f}MSa/s < {self.bit_rate*2/1e6:.0f}MSa/s required")
             return
+
+        dpg.set_value("eye_info",
+            f"{samples_per_ui:.0f} sa/UI | {len(self._traces)} traces")
 
         # We display 2 UI per eye.
         segment_len = int(samples_per_ui * 2)

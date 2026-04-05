@@ -606,14 +606,21 @@ class ScopeApp:
             return
 
         try:
-            # Use FFT span override if set, otherwise use timebase settings.
+            # Let active analysis tabs override capture settings.
             ds = self.downsampling
             ns = self.n_samples
+            # Check FFT span override.
             fft_ds, fft_ns = self.fft_plot.get_capture_override()
             if fft_ds is not None:
                 ds = fft_ds
             if fft_ns is not None:
                 ns = fft_ns
+            # Check Eye diagram override (needs fast rate for bit-level detail).
+            eye_ds, eye_ns = self.eye_diagram.get_capture_override()
+            # Use the FASTER rate (smaller ds) of any active override.
+            if eye_ds is not None and eye_ds < ds:
+                ds = eye_ds
+                ns = max(ns, eye_ns or 10000)
             waveform = self.scope.capture(self.active_channels, ns, ds)
 
             for ch in self.active_channels:
