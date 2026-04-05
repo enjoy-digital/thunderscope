@@ -216,13 +216,23 @@ class ScopeDriver:
         )
 
     def _capture_emulated(self, channels, n_samples, downsampling=1):
-        """Generate synthetic waveform data (demo/emulator mode)."""
+        """Generate synthetic waveform data (demo/emulator mode).
+
+        In emulator mode, the signal generator produces raw uint8 values where
+        128=center and amplitude is a fraction of full scale. We set the
+        resolution so that the configured V/div maps correctly:
+        - amp=0.8 in generator = ±80% of (V/div * 8) on display.
+        - resolution = V/div * 8 / 256 (so full ADC range = full screen).
+        """
         effective_rate = 1e9 / max(downsampling, 1)
         raw_data = {}
         ch_infos = {}
 
         for ch in channels:
             info = self._channel_info.get(ch, ChannelInfo(index=ch))
+            # In demo mode: set resolution so raw ADC 0-255 maps to the
+            # configured voltage range (V/div * 8 divisions).
+            info.resolution = info.range_v / 256.0
             ch_infos[ch] = info
             raw_data[ch] = self.bus.generate(ch, n_samples, effective_rate)
 
