@@ -16,78 +16,81 @@ from scopetools.core.signal_library import apply_library_to_generator
 # Showcase / Demo Mode -----------------------------------------------------------------------------
 
 # Each step: (duration_s, tab_name, signal_preset, banner_text, setup_fn_name)
+# (duration_s, tab, preset, banner, setup, skip_auto)
+# skip_auto=True for tabs that need specific capture settings (Eye, Jitter).
+# Longer duration for accumulative displays (Density, Eye, M.Hist, Trend).
 SHOWCASE_STEPS = [
     (4, "Time", "Basic Waveforms",
      "TIME DOMAIN: Sine, Square, Triangle, Sawtooth on 4 channels",
-     "setup_4ch"),
+     "setup_4ch", False),
 
     (4, "Time", "Noisy Signal",
      "NOISY SIGNAL: Clean vs noisy sine - demonstrates averaging and filtering",
-     "setup_2ch"),
+     "setup_2ch", False),
 
     (4, "FFT", "Basic Waveforms",
      "FFT SPECTRUM: Frequency analysis with peak detection and averaging",
-     "setup_1ch"),
+     "setup_1ch", False),
 
     (4, "Harmonics", "Basic Waveforms",
      "HARMONICS: Individual harmonic amplitudes (dBc) with THD measurement",
-     "setup_1ch"),
+     "setup_1ch", False),
 
-    (4, "Density", "Basic Waveforms",
+    (6, "Density", "Basic Waveforms",
      "DENSITY DISPLAY: Waveform intensity map - bright = frequent, dim = rare",
-     "setup_1ch"),
+     "setup_1ch", False),
 
-    (4, "Eye", "PRBS-7 (Eye Diagram)",
+    (6, "Eye", "PRBS-7 (Eye Diagram)",
      "EYE DIAGRAM: PRBS-7 at 1 Mbit/s - signal integrity analysis",
-     "setup_eye"),
+     "setup_eye", True),
 
-    (4, "Spectro", "FM Modulation",
+    (5, "Spectro", "FM Modulation",
      "SPECTROGRAM: FM modulated signal - time-frequency waterfall display",
-     "setup_1ch"),
+     "setup_1ch", True),
 
     (4, "XY", "Basic Waveforms",
      "XY MODE: CH1 vs CH2 - Lissajous figure (same frequency, different phase)",
-     "setup_2ch"),
+     "setup_2ch", False),
 
-    (4, "Jitter", "Clock Jitter",
+    (5, "Jitter", "Clock Jitter",
      "JITTER ANALYSIS: Period histogram, RJ/DJ decomposition, bathtub curve",
-     "setup_1ch"),
+     "setup_jitter", True),
 
     (4, "Bode", "Basic Waveforms",
      "BODE PLOT: Frequency response (gain + phase) from CH1 input to CH2 output",
-     "setup_2ch"),
+     "setup_2ch", False),
 
     (4, "Hist", "Noisy Signal",
      "HISTOGRAM: Amplitude distribution - compare clean vs noisy signals",
-     "setup_2ch"),
+     "setup_2ch", False),
 
-    (4, "M.Hist", "Basic Waveforms",
+    (6, "M.Hist", "Basic Waveforms",
      "MEASUREMENT HISTOGRAM: Frequency distribution over captures",
-     "setup_1ch"),
+     "setup_1ch", False),
 
-    (4, "Trend", "Basic Waveforms",
+    (6, "Trend", "Basic Waveforms",
      "PARAMETER TRENDING: Track measurement drift over time",
-     "setup_1ch"),
+     "setup_1ch", False),
 
     (4, "Time", "Serial NRZ (Eye Diagram)",
      "NRZ DATA: Random serial data with rise time - protocol decode ready",
-     "setup_1ch"),
+     "setup_1ch", True),
 
     (4, "Time", "Frequency Sweep (Chirp)",
      "CHIRP: Linear frequency sweep from 1 kHz to 50 kHz",
-     "setup_1ch"),
+     "setup_1ch", False),
 
     (4, "Time", "AM Modulation",
      "AM MODULATION: Carrier with amplitude modulation envelope",
-     "setup_2ch"),
+     "setup_1ch_am", False),
 
     (4, "Time", "Power Rail Ripple",
      "POWER RAIL: DC with switching ripple - power analysis ready",
-     "setup_1ch"),
+     "setup_1ch", False),
 
     (3, "Time", "Basic Waveforms",
      "360nosc0pe - Open-Source FPGA Oscilloscope - github.com/enjoy-digital/scope_test",
-     "setup_4ch"),
+     "setup_4ch", False),
 ]
 
 
@@ -166,7 +169,7 @@ class Showcase:
             self._step_idx = 0
             self._loop_count += 1
 
-        duration, tab, preset, banner, setup = SHOWCASE_STEPS[self._step_idx]
+        duration, tab, preset, banner, setup, skip_auto = SHOWCASE_STEPS[self._step_idx]
 
         # Reset generator for deterministic output.
         self._reset_signal_generator()
@@ -190,9 +193,16 @@ class Showcase:
         dpg.set_value("showcase_text",
                       f"  [{step_num}/{total}]{loop_str} {banner}")
 
-        # Auto-setup.
-        self.app._on_auto_setup()
+        # Auto-setup (skip for tabs with specific capture needs).
+        if not skip_auto:
+            self.app._on_auto_setup()
+        self.app._on_channel_changed()
         self.app._on_run()
+
+        # Force a few update+render cycles so the tab switch takes effect.
+        for _ in range(3):
+            self.app._update()
+            dpg.render_dearpygui_frame()
 
         self._dumped_this_step = False
 
@@ -202,7 +212,7 @@ class Showcase:
             return
 
         step_num = self._step_idx + 1
-        _, tab, preset, banner, _ = SHOWCASE_STEPS[self._step_idx]
+        _, tab, preset, banner, _, _ = SHOWCASE_STEPS[self._step_idx]
         safe_name = f"step_{step_num:02d}_{tab.lower()}"
 
         # Screenshot.
@@ -280,8 +290,35 @@ class Showcase:
         try:
             dpg.set_value("eye_bitrate", 1.0)
             self.app.eye_diagram.bit_rate = 1e6
+            self.app.eye_diagram._on_clear()
+            # Set timebase fast enough for the eye to work.
+            self.app.timebase_panel._step_index = 5  # 50ns/div.
+            self.app.timebase_panel._recompute()
+            self.app.timebase_panel._update_display()
+            self.app.n_samples = self.app.timebase_panel.n_samples
+            self.app.downsampling = self.app.timebase_panel.downsampling
         except Exception:
             pass
+
+    def _setup_jitter(self):
+        self._setup_1ch()
+        try:
+            # Jitter needs fast rate for 1MHz clock edges.
+            self.app.timebase_panel._step_index = 9  # 1us/div.
+            self.app.timebase_panel._recompute()
+            self.app.timebase_panel._update_display()
+            self.app.n_samples = self.app.timebase_panel.n_samples
+            self.app.downsampling = self.app.timebase_panel.downsampling
+            # Enable jitter analysis.
+            self.app.jitter_panel.enabled = True
+            try: dpg.set_value("jitter_enable", True)
+            except: pass
+        except Exception:
+            pass
+
+    def _setup_1ch_am(self):
+        """AM modulation: show only CH0 (the modulated carrier)."""
+        self._setup_1ch()
 
     def update(self):
         if not self.enabled:
@@ -289,8 +326,10 @@ class Showcase:
 
         elapsed = time.time() - self._step_start
 
-        # Dump screenshot halfway through the step (after display settles).
-        if self.dump and elapsed >= 2.0 and not self._dumped_this_step:
+        # Dump screenshot late in the step (after accumulative displays settle).
+        duration = SHOWCASE_STEPS[self._step_idx][0]
+        dump_time = max(2.0, duration - 1.5)  # 1.5s before step ends.
+        if self.dump and elapsed >= dump_time and not self._dumped_this_step:
             self._dump_step()
 
         # Advance to next step.
