@@ -37,6 +37,8 @@ class ChannelPanel:
         self.bwl = "full"
         self.offset = 0.0
         self.probe = 1.0
+        self._solo = False
+        self._saved_states = None  # Saved enable states before solo.
 
     @property
     def v_div(self):
@@ -113,12 +115,28 @@ class ChannelPanel:
         self._update_visual_state()
 
     def _on_solo(self):
-        """Solo: enable only this channel, disable all others."""
-        if self.all_panels:
+        """Solo toggle: isolate this channel, press again to restore."""
+        if not self.all_panels:
+            return
+
+        if self._solo:
+            # Un-solo: restore previous states.
+            if self._saved_states:
+                for ch_idx, panel in self.all_panels.items():
+                    panel.enabled = self._saved_states.get(ch_idx, False)
+                    dpg.set_value(f"ch{ch_idx}_enable", panel.enabled)
+                    panel._update_visual_state()
+            self._solo = False
+            self._saved_states = None
+        else:
+            # Solo: save states, then enable only this channel.
+            self._saved_states = {ch_idx: p.enabled for ch_idx, p in self.all_panels.items()}
             for ch_idx, panel in self.all_panels.items():
                 panel.enabled = (ch_idx == self.ch)
+                panel._solo = False  # Clear solo flag on other channels.
                 dpg.set_value(f"ch{ch_idx}_enable", panel.enabled)
                 panel._update_visual_state()
+            self._solo = True
         self.on_changed()
 
     def _on_enable(self, sender, value):
