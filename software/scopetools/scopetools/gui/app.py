@@ -75,9 +75,10 @@ class ScopeApp:
 
     Keyboard: Space=Run/Stop  S=Single  A=Auto  F=Fit  P=Persist
     """
-    def __init__(self, scope_driver, showcase=False):
+    def __init__(self, scope_driver, showcase=False, showcase_dump=False):
         self.scope = scope_driver
         self._showcase_mode = showcase
+        self._showcase_dump = showcase_dump
         self.running = False
         self.single_shot = False
         self.current_waveform = None
@@ -781,7 +782,7 @@ class ScopeApp:
         self._on_run()
 
         # Showcase or welcome.
-        self._showcase = Showcase(self)
+        self._showcase = Showcase(self, dump=self._showcase_dump)
         if self._showcase_mode:
             self._showcase.start()
         else:

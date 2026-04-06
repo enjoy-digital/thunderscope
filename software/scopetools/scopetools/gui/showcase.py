@@ -6,7 +6,9 @@
 # Copyright (c) 2021-2025 Florent Kermarrec <florent@enjoy-digital.fr>
 # SPDX-License-Identifier: BSD-2-Clause
 
+import os
 import time
+import numpy as np
 import dearpygui.dearpygui as dpg
 
 from scopetools.core.signal_library import apply_library_to_generator
@@ -92,20 +94,32 @@ SHOWCASE_STEPS = [
 class Showcase:
     """Automated showcase mode: cycles through features with banners.
 
-    Usage: scope gui --demo --showcase
+    Each loop is deterministic: signal generator phase and random seeds
+    are reset at the start of each step for reproducible output.
+
+    Usage:
+        scope gui --demo --showcase             # Run showcase
+        scope gui --demo --showcase --dump      # Run + save screenshots
     """
-    def __init__(self, app):
+    def __init__(self, app, dump=False, dump_dir="showcase_dump"):
         self.app = app
+        self.dump = dump
+        self.dump_dir = dump_dir
         self.enabled = False
         self._step_idx = 0
         self._step_start = 0.0
         self._banner_tag = None
+        self._loop_count = 0
+        self._dumped_this_step = False
 
     def start(self):
-        """Start the showcase."""
         self.enabled = True
         self._step_idx = 0
+        self._loop_count = 0
         self._step_start = time.time()
+        if self.dump:
+            os.makedirs(self.dump_dir, exist_ok=True)
+            print(f"Showcase dump: saving to {self.dump_dir}/")
         self._create_banner()
         self._apply_step()
 
@@ -114,7 +128,6 @@ class Showcase:
         self._hide_banner()
 
     def _create_banner(self):
-        """Create the banner overlay window."""
         if self._banner_tag and dpg.does_item_exist(self._banner_tag):
             return
         with dpg.window(tag="showcase_banner", no_title_bar=True, no_resize=True,
@@ -139,12 +152,24 @@ class Showcase:
             dpg.delete_item(self._banner_tag)
             self._banner_tag = None
 
+    def _reset_signal_generator(self):
+        """Reset signal generator to deterministic state for reproducibility."""
+        if hasattr(self.app.scope.bus, 'signal_gen'):
+            sg = self.app.scope.bus.signal_gen
+            # Reset time offset so waveforms start from t=0.
+            sg._time_offset = {ch: 0.0 for ch in range(4)}
+            # Reset numpy random state for reproducible noise.
+            np.random.seed(42 + self._step_idx)
+
     def _apply_step(self):
-        """Apply the current showcase step."""
         if self._step_idx >= len(SHOWCASE_STEPS):
-            self._step_idx = 0  # Loop.
+            self._step_idx = 0
+            self._loop_count += 1
 
         duration, tab, preset, banner, setup = SHOWCASE_STEPS[self._step_idx]
+
+        # Reset generator for deterministic output.
+        self._reset_signal_generator()
 
         # Load signal preset.
         if hasattr(self.app.scope.bus, 'signal_gen') and preset:
@@ -158,17 +183,72 @@ class Showcase:
         # Switch tab.
         self._switch_tab(tab)
 
-        # Update banner.
+        # Banner.
         step_num = self._step_idx + 1
         total = len(SHOWCASE_STEPS)
-        dpg.set_value("showcase_text", f"  [{step_num}/{total}] {banner}")
+        loop_str = f" (loop {self._loop_count + 1})" if self._loop_count > 0 else ""
+        dpg.set_value("showcase_text",
+                      f"  [{step_num}/{total}]{loop_str} {banner}")
 
-        # Run auto-setup for good display.
+        # Auto-setup.
         self.app._on_auto_setup()
         self.app._on_run()
 
+        self._dumped_this_step = False
+
+    def _dump_step(self):
+        """Save screenshot and waveform data for this step."""
+        if not self.dump or self._dumped_this_step:
+            return
+
+        step_num = self._step_idx + 1
+        _, tab, preset, banner, _ = SHOWCASE_STEPS[self._step_idx]
+        safe_name = f"step_{step_num:02d}_{tab.lower()}"
+
+        # Screenshot.
+        png_path = os.path.join(self.dump_dir, f"{safe_name}.png")
+        try:
+            dpg.output_frame_buffer(png_path)
+        except Exception:
+            # Fallback: matplotlib screenshot.
+            try:
+                self.app._screenshot_mpl(png_path)
+            except Exception:
+                pass
+
+        # Waveform data.
+        wf = self.app.current_waveform
+        if wf is not None:
+            npz_path = os.path.join(self.dump_dir, f"{safe_name}.npz")
+            try:
+                from scopetools.export import export
+                export(wf, npz_path)
+            except Exception:
+                pass
+
+        # Step info text file.
+        info_path = os.path.join(self.dump_dir, f"{safe_name}.txt")
+        try:
+            with open(info_path, "w") as f:
+                f.write(f"Step: {step_num}/{len(SHOWCASE_STEPS)}\n")
+                f.write(f"Tab: {tab}\n")
+                f.write(f"Preset: {preset}\n")
+                f.write(f"Banner: {banner}\n")
+                if wf is not None:
+                    f.write(f"Waveform: {wf}\n")
+                    f.write(f"Sample rate: {wf.sample_rate}\n")
+                    f.write(f"Channels: {wf.channel_list}\n")
+                    for ch in wf.channel_list:
+                        v = wf.voltage(ch)
+                        f.write(f"  CH{ch}: Vpp={v.max()-v.min():.4f}V "
+                                f"min={v.min():.4f} max={v.max():.4f}\n")
+        except Exception:
+            pass
+
+        self._dumped_this_step = True
+        print(f"  Dumped step {step_num}: {safe_name}")
+
     def _switch_tab(self, tab_name):
-        """Switch to the named plot tab."""
         try:
             for child in dpg.get_item_children("plot_tabs", 1):
                 if dpg.get_item_label(child) == tab_name:
@@ -197,7 +277,6 @@ class Showcase:
 
     def _setup_eye(self):
         self._setup_2ch()
-        # Set eye bit rate to 1 Mbit/s.
         try:
             dpg.set_value("eye_bitrate", 1.0)
             self.app.eye_diagram.bit_rate = 1e6
@@ -205,13 +284,17 @@ class Showcase:
             pass
 
     def update(self):
-        """Called each frame. Advances to next step when duration expires."""
         if not self.enabled:
             return
 
         elapsed = time.time() - self._step_start
-        duration = SHOWCASE_STEPS[self._step_idx][0]
 
+        # Dump screenshot halfway through the step (after display settles).
+        if self.dump and elapsed >= 2.0 and not self._dumped_this_step:
+            self._dump_step()
+
+        # Advance to next step.
+        duration = SHOWCASE_STEPS[self._step_idx][0]
         if elapsed >= duration:
             self._step_idx += 1
             self._step_start = time.time()

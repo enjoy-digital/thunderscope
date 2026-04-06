@@ -303,7 +303,8 @@ def cmd_gui(args):
     scope.init()
 
     showcase = getattr(args, 'showcase', False)
-    app = ScopeApp(scope, showcase=showcase)
+    dump = getattr(args, 'dump', False)
+    app = ScopeApp(scope, showcase=showcase, showcase_dump=dump)
     app.run()
 
     bus.close()
@@ -443,6 +444,8 @@ def main():
     add_common_args(p_gui)
     p_gui.add_argument("--showcase", action="store_true",
                         help="Showcase mode: auto-cycle through features with banners.")
+    p_gui.add_argument("--dump", action="store_true",
+                        help="With --showcase: save screenshot + data at each step to showcase_dump/.")
     p_gui.set_defaults(func=cmd_gui)
 
     # scpi.
