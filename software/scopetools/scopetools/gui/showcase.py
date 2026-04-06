@@ -303,8 +303,8 @@ class Showcase:
     def _setup_jitter(self):
         self._setup_1ch()
         try:
-            # Jitter needs fast rate for 1MHz clock edges.
-            self.app.timebase_panel._step_index = 9  # 1us/div.
+            # 1MHz clock: need 1GHz rate, 100us = 100 periods.
+            self.app.timebase_panel._step_index = 12  # 10us/div = 100us total.
             self.app.timebase_panel._recompute()
             self.app.timebase_panel._update_display()
             self.app.n_samples = self.app.timebase_panel.n_samples

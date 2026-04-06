@@ -111,6 +111,21 @@ class SignalGenerator:
 
         elif sig_type == "square":
             duty = config.get("duty", 0.5)
+            jitter_s = config.get("jitter", 0)  # Timing jitter in seconds (RMS).
+            if jitter_s > 0 and freq > 0:
+                # Build jittered clock: each edge gets a random timing offset.
+                period = 1.0 / freq
+                n_periods = int((t[-1] - t[0]) / period) + 2
+                rng = np.random.RandomState(config.get("seed", 77))
+                # Cumulative jitter: each edge offset accumulates.
+                edge_jitter = rng.randn(n_periods * 2) * jitter_s
+                # Build jittered edge times.
+                signal = np.full_like(t, -1.0)  # Start low.
+                for k in range(n_periods):
+                    rise_time = t[0] + k * period + edge_jitter[k * 2]
+                    fall_time = t[0] + (k + duty) * period + edge_jitter[k * 2 + 1]
+                    signal[(t >= rise_time) & (t < fall_time)] = 1.0
+                return amp * signal + offset
             return amp * (2.0 * ((freq * t) % 1.0 < duty) - 1.0) + offset
 
         elif sig_type == "triangle":

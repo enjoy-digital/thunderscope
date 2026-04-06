@@ -66,10 +66,10 @@ SIGNAL_LIBRARY = {
         },
     },
     "Clock Jitter": {
-        "description": "1MHz clock with visible jitter. Use the Jitter tab to analyze.",
+        "description": "1MHz clock with 5ns RMS timing jitter. CH1=jittery, CH2=clean reference.",
         "channels": {
-            0: {"type": "square", "freq": 1e6, "amp": 0.8, "noise": 0.05},
-            1: {"type": "square", "freq": 1e6, "amp": 0.8, "noise": 0.01},  # Clean reference.
+            0: {"type": "square", "freq": 1e6, "amp": 0.8, "noise": 0.02, "jitter": 5e-9},
+            1: {"type": "square", "freq": 1e6, "amp": 0.8, "noise": 0.01, "jitter": 0},
         },
     },
     "Power Rail Ripple": {
