@@ -123,6 +123,20 @@ SIGNAL_LIBRARY = {
             1: {"type": "sine", "freq": 3e3, "amp": 0.8, "noise": 0.01},
         },
     },
+    "UART Data (Decode Demo)": {
+        "description": "115200 baud UART sending 'Hello!'. Decode with: scope decode uart",
+        "channels": {
+            0: {"type": "uart", "freq": 115200, "amp": 0.8, "noise": 0.02,
+                "message": "Hello!", "rise_time": 200e-9},
+        },
+    },
+    "PWM Signal (Decode Demo)": {
+        "description": "10kHz PWM at 75% duty. Common in motor control and LED dimming.",
+        "channels": {
+            0: {"type": "square", "freq": 10e3, "amp": 0.8, "noise": 0.02, "duty": 0.75},
+            1: {"type": "square", "freq": 10e3, "amp": 0.8, "noise": 0.02, "duty": 0.25},
+        },
+    },
     "Frequency Jitter (Trend Demo)": {
         "description": "Sine with slight noise causing frequency jitter. Trend/M.Hist shows distribution.",
         "channels": {

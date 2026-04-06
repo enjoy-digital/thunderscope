@@ -44,6 +44,7 @@ from scopetools.gui.command_input import CommandInput
 from scopetools.gui.alert_panel import AlertPanel
 from scopetools.gui.logger_panel import LoggerPanel
 from scopetools.gui.bode_plot import BodePlot
+from scopetools.gui.decode_panel import DecodePanel
 from scopetools.gui.harmonics_plot import HarmonicsPlot
 from scopetools.gui.counter_panel import CounterPanel
 from scopetools.core.undo import UndoManager
@@ -244,13 +245,16 @@ class ScopeApp:
                 with dpg.tab(label="Acquire"):
                     with dpg.group(horizontal=True):
                         self.acquire_panel = AcquirePanel()
-                        self.acquire_panel.create(width=220, height=CTRL_H)
+                        self.acquire_panel.create(width=200, height=CTRL_H)
                         dpg.add_spacer(width=3)
                         self.math_panel = MathPanel(lambda: None)
-                        self.math_panel.create(width=230, height=CTRL_H)
+                        self.math_panel.create(width=220, height=CTRL_H)
                         dpg.add_spacer(width=3)
                         self.filter_panel = FilterPanel()
-                        self.filter_panel.create(width=250, height=CTRL_H)
+                        self.filter_panel.create(width=230, height=CTRL_H)
+                        dpg.add_spacer(width=3)
+                        self.decode_panel = DecodePanel()
+                        self.decode_panel.create(width=290, height=CTRL_H)
 
                 with dpg.tab(label="Measure"):
                     with dpg.group(horizontal=True):
@@ -668,6 +672,10 @@ class ScopeApp:
         self.alert_panel.update(waveform)
         self.counter_panel.update(waveform)
         self.logger_panel.log(waveform)
+
+        # Decode overlay on waveform.
+        annotations = self.decode_panel.decode(waveform)
+        self.waveform_plot.update_decode_overlay(annotations)
 
         if hasattr(self, 'search_panel'):
             self.search_panel._on_search_cb = lambda: self.search_panel.search_waveform(waveform)

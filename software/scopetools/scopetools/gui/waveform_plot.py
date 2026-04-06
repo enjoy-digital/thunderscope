@@ -348,3 +348,31 @@ class WaveformPlot:
         t = time_us[:n:stride].tolist()
         dpg.set_value("series_mask_upper", [t, upper[:n:stride].tolist()])
         dpg.set_value("series_mask_lower", [t, lower[:n:stride].tolist()])
+
+    def update_decode_overlay(self, annotations):
+        """Show decoded protocol bytes/frames as annotations on the waveform.
+
+        Args:
+            annotations: List of (time_us, voltage, label, color) tuples.
+                         Empty list clears the overlay.
+        """
+        MAX_ANNOTATIONS = 20
+        # Create/update annotations. We pre-create a fixed pool.
+        for i in range(MAX_ANNOTATIONS):
+            tag = f"decode_annot_{i}"
+            if not dpg.does_item_exist(tag):
+                try:
+                    dpg.add_plot_annotation(
+                        label="", tag=tag, parent="waveform_plot",
+                        default_value=(0, 0), offset=(0, -20),
+                        color=(255, 180, 50), clamped=True)
+                except Exception:
+                    break
+
+            if i < len(annotations):
+                t_us, v, label, color = annotations[i]
+                dpg.set_value(tag, (t_us, v))
+                dpg.configure_item(tag, label=label, color=color)
+            else:
+                dpg.set_value(tag, (0, -999))
+                dpg.configure_item(tag, label="")

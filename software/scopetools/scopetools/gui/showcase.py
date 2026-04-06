@@ -72,9 +72,13 @@ SHOWCASE_STEPS = [
      "PARAMETER TRENDING: Track frequency drift caused by noise",
      "setup_1ch", False),
 
-    (4, "Time", "Serial NRZ (Eye Diagram)",
-     "NRZ DATA: Random serial data with rise time - protocol decode ready",
-     "setup_1ch", True),
+    (5, "Time", "UART Data (Decode Demo)",
+     "UART DECODE: 115200 baud 'Hello!' with byte annotations on waveform",
+     "setup_uart_decode", True),
+
+    (4, "Time", "PWM Signal (Decode Demo)",
+     "PWM DECODE: 10kHz PWM at 75% duty with cycle annotations",
+     "setup_pwm_decode", True),
 
     (4, "Time", "Frequency Sweep (Chirp)",
      "CHIRP: Linear frequency sweep from 1 kHz to 50 kHz",
@@ -313,6 +317,46 @@ class Showcase:
             self.app.jitter_panel.enabled = True
             try: dpg.set_value("jitter_enable", True)
             except: pass
+        except Exception:
+            pass
+
+    def _setup_uart_decode(self):
+        """UART decode: set up signal and enable decode overlay."""
+        self._setup_1ch()
+        try:
+            # Set timebase for UART: 115200 baud, show ~10 bytes.
+            # 10 bytes * 10 bits/byte / 115200 = ~0.87ms -> 100us/div.
+            self.app.timebase_panel._step_index = 15  # 100us/div.
+            self.app.timebase_panel._recompute()
+            self.app.timebase_panel._update_display()
+            self.app.n_samples = self.app.timebase_panel.n_samples
+            self.app.downsampling = self.app.timebase_panel.downsampling
+            # Enable UART decode.
+            self.app.decode_panel.protocol = "UART"
+            self.app.decode_panel.baud = 115200
+            try:
+                dpg.set_value("decode_proto", "UART")
+                dpg.set_value("decode_baud", 115200)
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+    def _setup_pwm_decode(self):
+        """PWM decode."""
+        self._setup_1ch()
+        try:
+            # 10kHz PWM: need ~200us/div to see a few cycles.
+            self.app.timebase_panel._step_index = 16  # 200us/div.
+            self.app.timebase_panel._recompute()
+            self.app.timebase_panel._update_display()
+            self.app.n_samples = self.app.timebase_panel.n_samples
+            self.app.downsampling = self.app.timebase_panel.downsampling
+            self.app.decode_panel.protocol = "PWM"
+            try:
+                dpg.set_value("decode_proto", "PWM")
+            except Exception:
+                pass
         except Exception:
             pass
 

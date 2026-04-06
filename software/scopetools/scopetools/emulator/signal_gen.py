@@ -239,6 +239,35 @@ class SignalGenerator:
             signal = _apply_rise_fall(target, t, rise_time)
             return amp * signal + offset
 
+        elif sig_type == "uart":
+            # Generate UART signal (8N1) transmitting a text message.
+            # freq = baud rate. config["message"] = text to send.
+            if freq <= 0:
+                return np.full_like(t, amp) + offset  # Idle high.
+            message = config.get("message", "Hello 360nosc0pe!")
+            bit_time = 1.0 / freq
+            rise_time = config.get("rise_time", bit_time * 0.05)
+            # Build bit sequence: idle, then [start + 8 data + stop] per byte, with gaps.
+            bits_list = [1] * max(1, int(freq * 0.0001))  # 0.1ms idle start.
+            for ch in message:
+                byte_val = ord(ch)
+                bits_list.append(0)  # Start bit.
+                for i in range(8):
+                    bits_list.append((byte_val >> i) & 1)
+                bits_list.append(1)  # Stop bit.
+                bits_list.extend([1] * max(1, int(freq * 0.00005)))  # Short gap.
+            bits_list.extend([1] * max(1, int(freq * 0.0002)))  # Short tail.
+            # Repeat to fill capture.
+            total_bits_needed = int((t[-1] - t[0]) / bit_time) + 2
+            while len(bits_list) < total_bits_needed:
+                bits_list.extend(bits_list[:])  # Repeat message.
+            bits = np.array(bits_list[:total_bits_needed], dtype=np.float64)
+            bit_idx = ((t - t[0]) / bit_time).astype(int)
+            bit_idx = np.clip(bit_idx, 0, len(bits) - 1)
+            target = bits[bit_idx] * 2.0 - 1.0  # Map 0/1 to -1/+1.
+            signal = _apply_rise_fall(target, t, rise_time)
+            return amp * signal + offset
+
         else:
             raise ValueError(f"Unknown signal type: {sig_type!r}")
 
