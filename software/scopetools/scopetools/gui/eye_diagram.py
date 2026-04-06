@@ -121,9 +121,12 @@ class EyeDiagram:
         if segment_len < 4 or segment_len > len(voltage):
             return
 
-        # Slice waveform into 2-UI segments, aligned to zero crossings.
+        # Slice waveform into 2-UI segments, centered on crossings.
+        # Offset by -0.5 UI so transitions appear at 0.5 UI and 1.5 UI,
+        # giving a proper eye opening at the 1 UI mark.
         mid_v = (np.max(voltage) + np.min(voltage)) / 2.0
         centered = voltage - mid_v
+        half_ui = int(samples_per_ui * 0.5)
 
         # Find rising edges for alignment.
         crossings = []
@@ -131,15 +134,16 @@ class EyeDiagram:
             if centered[i] < 0 and centered[i+1] >= 0:
                 crossings.append(i)
 
-        # Extract segments.
+        # Extract segments (offset by -half_ui so crossing is at 0.5 UI).
         new_traces = []
-        for start in crossings:
+        for crossing in crossings:
+            start = crossing - half_ui
             end = start + segment_len
-            if end > len(voltage):
-                break
+            if start < 0 or end > len(voltage):
+                continue
             seg = voltage[start:end]
             new_traces.append(seg)
-            if len(new_traces) >= 20:  # Max new traces per update.
+            if len(new_traces) >= 20:
                 break
 
         # Accumulate.

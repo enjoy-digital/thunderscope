@@ -150,19 +150,30 @@ class TestStep06_Eye:
         crossings = sum(1 for i in range(len(v)-1) if v[i] < mid and v[i+1] >= mid)
         assert crossings > 10, f"Only {crossings} crossings, need >10 for eye"
 
-    def test_eye_segments_extractable(self, scope):
+    def test_eye_has_opening(self, scope):
+        """Eye diagram should have traces at BOTH high and low levels (eye is open)."""
         s, bus = scope
         wf = _capture(s, bus, "PRBS-7 (Eye Diagram)", [0], ds=50, n=10000)
         v = wf.voltage(0)
         bit_rate = 1e6
-        samples_per_ui = wf.sample_rate / bit_rate
-        segment_len = int(samples_per_ui * 2)
+        spu = int(wf.sample_rate / bit_rate)
+        half_ui = spu // 2
+        seg_len = spu * 2
         mid = (v.max() + v.min()) / 2
-        segments = 0
+        # Extract segments centered on crossings.
+        segs = []
         for i in range(len(v) - 1):
-            if v[i] < mid and v[i+1] >= mid and i + segment_len <= len(v):
-                segments += 1
-        assert segments > 5, f"Only {segments} eye segments, need >5"
+            if v[i] < mid and v[i+1] >= mid:
+                start = i - half_ui
+                if start >= 0 and start + seg_len <= len(v):
+                    segs.append(v[start:start + seg_len])
+        assert len(segs) > 10, f"Only {len(segs)} eye segments"
+        # Check at ~1.75 UI from start: after the second crossing, should see both levels.
+        check_pos = min(int(spu * 1.75), seg_len - 1)
+        at_center = [s[check_pos] for s in segs]
+        high = sum(1 for val in at_center if val > mid)
+        low = sum(1 for val in at_center if val <= mid)
+        assert high > 3 and low > 3, f"Eye not open at center: {high} high, {low} low"
 
     def test_prbs_has_both_levels(self, scope):
         s, bus = scope

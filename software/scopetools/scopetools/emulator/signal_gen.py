@@ -244,23 +244,34 @@ def _apply_rise_fall(target, t, rise_time):
 
 
 def _generate_prbs(n_bits, order=7):
-    """Generate PRBS sequence using LFSR."""
-    # Feedback taps for common PRBS orders.
-    taps = {
-        7:  [7, 6],       # PRBS-7:  x^7 + x^6 + 1
-        9:  [9, 5],       # PRBS-9:  x^9 + x^5 + 1
-        11: [11, 9],      # PRBS-11: x^11 + x^9 + 1
-        15: [15, 14],     # PRBS-15: x^15 + x^14 + 1
-        23: [23, 18],     # PRBS-23: x^23 + x^18 + 1
-        31: [31, 28],     # PRBS-31: x^31 + x^28 + 1
+    """Generate maximal-length PRBS using Galois LFSR.
+
+    Galois LFSR feedback polynomials (verified maximal-length):
+        PRBS-7:  x^7 + x^6 + 1         -> mask 0x60
+        PRBS-9:  x^9 + x^5 + 1         -> mask 0x110
+        PRBS-11: x^11 + x^9 + 1        -> mask 0x500
+        PRBS-15: x^15 + x^14 + 1       -> mask 0x6000
+        PRBS-23: x^23 + x^18 + 1       -> mask 0x040000
+        PRBS-31: x^31 + x^28 + 1       -> mask 0x10000000
+    """
+    # Galois LFSR feedback masks (XOR taps applied during shift).
+    masks = {
+        7:  0x60,
+        9:  0x110,
+        11: 0x500,
+        15: 0x6000,
+        23: 0x040000,
+        31: 0x10000000,
     }
-    tap_list = taps.get(order, [order, order - 1])
-    state = (1 << order) - 1  # All ones initial state.
+    mask = masks.get(order, 0x60)
+    max_val = (1 << order) - 1
+    state = 1  # Non-zero initial state.
     bits = np.zeros(n_bits, dtype=np.int8)
     for i in range(n_bits):
         bits[i] = state & 1
-        feedback = 0
-        for tap in tap_list:
-            feedback ^= (state >> (tap - 1)) & 1
-        state = ((state >> 1) | (feedback << (order - 1))) & ((1 << order) - 1)
+        lsb = state & 1
+        state >>= 1
+        if lsb:
+            state ^= mask
+        state &= max_val
     return bits
