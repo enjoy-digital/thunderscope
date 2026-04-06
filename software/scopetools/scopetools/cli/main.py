@@ -204,8 +204,10 @@ def cmd_decode(args):
         _decode_spi(args)
     elif protocol == "i2c":
         _decode_i2c(args)
+    elif protocol == "can":
+        _decode_can(args)
     else:
-        print(f"Unknown protocol: {protocol}. Supported: uart, spi, i2c")
+        print(f"Unknown protocol: {protocol}. Supported: uart, spi, i2c, can")
         sys.exit(1)
 
 def _load_or_capture(args, channels=None):
@@ -275,6 +277,17 @@ def _decode_i2c(args):
     transactions = decode_i2c(sda_v, scl_v, waveform.sample_rate)
     print(f"Decoded {len(transactions)} I2C transactions:")
     print(format_i2c(transactions))
+
+def _decode_can(args):
+    from scopetools.decode.can import decode_can, format_can
+
+    waveform, _ = _load_or_capture(args)
+    voltage = waveform.voltage(args.channel)
+
+    baud = getattr(args, 'can_baud', 500000) or 500000
+    frames = decode_can(voltage, waveform.sample_rate, baud_rate=baud)
+    print(f"Decoded {len(frames)} CAN frames at {baud} baud:")
+    print(format_can(frames))
 
 # -- gui -------------------------------------------------------------------------------------------
 
@@ -396,7 +409,7 @@ def main():
     # decode.
     p_decode = subparsers.add_parser("decode", help="Decode protocol from waveform")
     add_common_args(p_decode)
-    p_decode.add_argument("protocol",                           help="Protocol: uart, spi, i2c.")
+    p_decode.add_argument("protocol",                           help="Protocol: uart, spi, i2c, can.")
     p_decode.add_argument("--input", "-i",  default=None,       help="Input waveform file (.npz). If omitted, captures live.")
     p_decode.add_argument("--channel",      default=0, type=int, help="Channel to decode (default: 0, for UART).")
     # UART options.
@@ -415,6 +428,8 @@ def main():
     # I2C options.
     p_decode.add_argument("--sda",          default=0, type=int, help="I2C SDA channel (default: 0).")
     p_decode.add_argument("--scl",          default=1, type=int, help="I2C SCL channel (default: 1).")
+    # CAN options.
+    p_decode.add_argument("--can-baud",     default=500000, type=int, help="CAN baud rate (default: 500000).")
     # Common.
     p_decode.add_argument("--format",       default="both",     help="Output format: hex, ascii, both (default: both).")
     p_decode.add_argument("--samples",      default=100000, type=int, help="Samples for live capture (default: 100000).")

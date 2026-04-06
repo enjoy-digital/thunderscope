@@ -43,6 +43,8 @@ from scopetools.gui.siggen_panel import SigGenPanel
 from scopetools.gui.command_input import CommandInput
 from scopetools.gui.alert_panel import AlertPanel
 from scopetools.gui.logger_panel import LoggerPanel
+from scopetools.gui.bode_plot import BodePlot
+from scopetools.core.undo import UndoManager
 
 # Scope GUI Application ---------------------------------------------------------------------------
 
@@ -84,6 +86,7 @@ class ScopeApp:
         self._fps = 0.0
         self._is_demo = hasattr(scope_driver.bus, 'signal_gen')
         self._screenshot_counter = 0
+        self._undo = UndoManager()
 
     # ---- Theme ----
 
@@ -188,6 +191,9 @@ class ScopeApp:
                     self.jitter_panel = JitterPanel(CHANNEL_COLORS)
                     self.jitter_panel.create(height=PLOT_H)
                 # Statistics views.
+                with dpg.tab(label="Bode"):
+                    self.bode_plot = BodePlot()
+                    self.bode_plot.create(height=PLOT_H)
                 with dpg.tab(label="Hist"):
                     self.histogram_plot = HistogramPlot(CHANNEL_COLORS)
                     self.histogram_plot.create(height=PLOT_H)
@@ -309,6 +315,8 @@ class ScopeApp:
             dpg.add_key_press_handler(dpg.mvKey_A, callback=self._on_key_a)
             dpg.add_key_press_handler(dpg.mvKey_F, callback=self._on_key_f)
             dpg.add_key_press_handler(dpg.mvKey_P, callback=self._on_key_p)
+            dpg.add_key_press_handler(dpg.mvKey_Z, callback=self._on_key_z)
+            dpg.add_key_press_handler(dpg.mvKey_Y, callback=self._on_key_y)
 
     def _on_key_space(self):
         if self.running: self._on_stop()
@@ -322,6 +330,32 @@ class ScopeApp:
     def _on_key_p(self):
         v = not self.waveform_plot.persistence
         self.waveform_plot.set_persistence(v)
+    def _on_key_z(self):
+        self._do_undo()
+    def _on_key_y(self):
+        self._do_redo()
+
+    def _save_undo_state(self):
+        """Save current settings to undo stack."""
+        try:
+            from scopetools.core.presets import get_state_from_gui
+            self._undo.save_state(get_state_from_gui(self))
+        except Exception:
+            pass
+
+    def _do_undo(self):
+        state = self._undo.undo()
+        if state:
+            from scopetools.core.presets import apply_state_to_gui
+            apply_state_to_gui(self, state)
+            dpg.set_value("status_text", "Undo")
+
+    def _do_redo(self):
+        state = self._undo.redo()
+        if state:
+            from scopetools.core.presets import apply_state_to_gui
+            apply_state_to_gui(self, state)
+            dpg.set_value("status_text", "Redo")
 
     # ---- Callbacks ----
 
@@ -532,6 +566,7 @@ class ScopeApp:
             else: self.logger_panel._on_stop()
 
     def _on_channel_changed(self):
+        self._save_undo_state()
         self.active_channels = [ch for ch in range(4) if self.channel_panels[ch].enabled]
         if not self.active_channels:
             self.active_channels = [0]
@@ -544,6 +579,7 @@ class ScopeApp:
             self.waveform_plot.set_axis_limits(y_range_v=p.range_v, v_div=p.v_div)
 
     def _on_timebase_changed(self, n_samples, downsampling):
+        self._save_undo_state()
         self.n_samples = n_samples
         self.downsampling = downsampling
         td = self.timebase_panel.time_div
@@ -608,6 +644,7 @@ class ScopeApp:
         elif tab == "Eye":     self.eye_diagram.update(waveform)
         elif tab == "Spectro": self.spectrogram_plot.update(waveform)
         elif tab == "Jitter":  self.jitter_panel.update(waveform)
+        elif tab == "Bode":    self.bode_plot.update(waveform)
         elif tab == "Hist":    self.histogram_plot.update(waveform)
         elif tab == "M.Hist":  self.meas_histogram.update(waveform)
         elif tab == "Trend":   self.trending_panel.update(waveform)
