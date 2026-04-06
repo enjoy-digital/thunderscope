@@ -315,11 +315,14 @@ class ScopeApp:
         self.running = True
         self.single_shot = False
         dpg.set_value("status_text", "Running")
+        # Visual feedback: Run button glows.
+        dpg.configure_item("btn_run", label=" RUN ")
 
     def _on_stop(self):
         self.running = False
         self.single_shot = False
         dpg.set_value("status_text", "Stopped")
+        dpg.configure_item("btn_run", label=" Run ")
 
     def _on_single(self):
         self.running = True
@@ -509,32 +512,44 @@ class ScopeApp:
 
     # ---- Display ----
 
+    def _get_active_plot_tab(self):
+        """Return the label of the currently selected plot tab."""
+        try:
+            active = dpg.get_value("plot_tabs")
+            return dpg.get_item_label(active) if active else "Time"
+        except Exception:
+            return "Time"
+
     def _display_waveform(self, waveform):
         math_data = self.math_panel.compute(waveform)
-        self.waveform_plot.update(waveform, math_data)
-        self.fft_plot.update(waveform)
-        self.xy_plot.update(waveform)
-        self.zoom_plot.update(waveform)
-        self.histogram_plot.update(waveform)
-        self.density_plot.update(waveform)
-        self.meas_histogram.update(waveform)
-        self.spectrogram_plot.update(waveform)
-        self.eye_diagram.update(waveform)
-        self.jitter_panel.update(waveform)
-        self.trending_panel.update(waveform)
-        self.measurements_panel.update(waveform)
-        self.spectral_panel.update(waveform)
-        self.anomaly_panel.update(waveform)
+        tab = self._get_active_plot_tab()
 
+        # Always update the time-domain waveform (for info bar + refs + mask).
+        self.waveform_plot.update(waveform, math_data)
         self.waveform_plot.update_info_bar(
             self.channel_panels, self._get_timebase_str(), self._get_trigger_str())
         self.waveform_plot.set_trigger_level(self.trigger_panel.trigger.level)
-
         refs = self.reference_panel.get_visible_refs()
         self.waveform_plot.update_references(refs)
         upper, lower = self.mask_panel.get_mask_bounds(waveform)
         self.waveform_plot.update_mask(waveform, upper, lower)
         self.mask_panel.test(waveform)
+
+        # Only update the ACTIVE plot tab (huge perf win: 1 tab vs 11).
+        if   tab == "FFT":     self.fft_plot.update(waveform)
+        elif tab == "Density": self.density_plot.update(waveform)
+        elif tab == "XY":      self.xy_plot.update(waveform)
+        elif tab == "Eye":     self.eye_diagram.update(waveform)
+        elif tab == "Spectro": self.spectrogram_plot.update(waveform)
+        elif tab == "Jitter":  self.jitter_panel.update(waveform)
+        elif tab == "Hist":    self.histogram_plot.update(waveform)
+        elif tab == "M.Hist":  self.meas_histogram.update(waveform)
+        elif tab == "Trend":   self.trending_panel.update(waveform)
+        elif tab == "Zoom":    self.zoom_plot.update(waveform)
+
+        # Always update measurements and anomaly (lightweight).
+        self.measurements_panel.update(waveform)
+        self.anomaly_panel.update(waveform)
 
         if hasattr(self, 'search_panel'):
             self.search_panel._on_search_cb = lambda: self.search_panel.search_waveform(waveform)

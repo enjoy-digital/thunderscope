@@ -106,9 +106,36 @@ class ChannelPanel:
                 tag=f"ch{self.ch}_offset", callback=self._on_offset, width=-1,
                 format="%.2f V")
 
+        # Set initial visual state.
+        self._update_visual_state()
+
     def _on_enable(self, sender, value):
         self.enabled = value
+        self._update_visual_state()
         self.on_changed()
+
+    def _update_visual_state(self):
+        """Dim the panel when disabled, brighten when enabled."""
+        tag = f"ch_panel_{self.ch}"
+        try:
+            if self.enabled:
+                with dpg.theme() as t:
+                    with dpg.theme_component(dpg.mvChildWindow):
+                        dpg.add_theme_color(dpg.mvThemeCol_Border,
+                            self.color[:3] + (120,), category=dpg.mvThemeCat_Core)
+                        dpg.add_theme_style(dpg.mvStyleVar_ChildBorderSize, 1,
+                                            category=dpg.mvThemeCat_Core)
+                dpg.bind_item_theme(tag, t)
+            else:
+                with dpg.theme() as t:
+                    with dpg.theme_component(dpg.mvChildWindow):
+                        dpg.add_theme_color(dpg.mvThemeCol_Border,
+                            (30, 30, 35), category=dpg.mvThemeCat_Core)
+                        dpg.add_theme_style(dpg.mvStyleVar_ChildBorderSize, 1,
+                                            category=dpg.mvThemeCat_Core)
+                dpg.bind_item_theme(tag, t)
+        except Exception:
+            pass
 
     def _on_vdiv_up(self):
         if self._vdiv_index < len(VDIV_STEPS) - 1:
