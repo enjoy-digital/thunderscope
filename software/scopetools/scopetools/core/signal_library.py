@@ -108,6 +108,27 @@ SIGNAL_LIBRARY = {
             1: {"type": "nrz", "freq": 10e6, "amp": 0.8, "rise_time": 40e-9, "noise": 0.06, "seed": 13},
         },
     },
+    "Rich Harmonics (FFT Demo)": {
+        "description": "Square wave (rich odd harmonics) + multi-tone. Ideal for FFT and Harmonics tabs.",
+        "channels": {
+            0: {"type": "square", "freq": 1e3, "amp": 0.8, "noise": 0.01},
+            1: {"type": "multitone", "freq": 1e3, "amp": 0.7,
+                "frequencies": [1e3, 2.5e3, 4e3, 7e3], "amplitudes": [1.0, 0.6, 0.3, 0.15], "noise": 0.01},
+        },
+    },
+    "Lissajous (XY Demo)": {
+        "description": "Sine 1kHz vs Sine 3kHz. XY tab shows a 3-lobe Lissajous figure.",
+        "channels": {
+            0: {"type": "sine", "freq": 1e3, "amp": 0.8, "noise": 0.01},
+            1: {"type": "sine", "freq": 3e3, "amp": 0.8, "noise": 0.01},
+        },
+    },
+    "Frequency Jitter (Trend Demo)": {
+        "description": "Sine with slight noise causing frequency jitter. Trend/M.Hist shows distribution.",
+        "channels": {
+            0: {"type": "sine", "freq": 1e3, "amp": 0.8, "noise": 0.08},
+        },
+    },
 }
 
 

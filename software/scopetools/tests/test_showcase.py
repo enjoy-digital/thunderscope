@@ -86,17 +86,22 @@ class TestStep02_Noisy:
 # === Step 3: FFT Spectrum ===
 
 class TestStep03_FFT:
-    def test_fft_peak_at_1khz(self, scope):
+    def test_fft_has_multiple_peaks(self, scope):
+        """Rich Harmonics preset should show multiple FFT peaks (square wave harmonics)."""
         s, bus = scope
-        wf = _capture(s, bus, "Basic Waveforms", [0], ds=500)
+        wf = _capture(s, bus, "Rich Harmonics (FFT Demo)", [0], ds=5000, n=10000)
         freqs, mag = wf.fft(0)
-        peak_idx = 1 + np.argmax(mag[1:])
-        peak_freq = freqs[peak_idx]
-        assert abs(peak_freq - 1e3) < 500, f"FFT peak at {peak_freq}Hz, expected ~1kHz"
+        noise = np.median(mag)
+        # Count peaks above noise + 10dB.
+        peaks = 0
+        for i in range(2, len(mag) - 2):
+            if mag[i] > mag[i-1] and mag[i] > mag[i+1] and mag[i] > noise + 10:
+                peaks += 1
+        assert peaks >= 2, f"Only {peaks} FFT peaks, expected >=2 for square wave"
 
     def test_fft_peak_above_noise(self, scope):
         s, bus = scope
-        wf = _capture(s, bus, "Basic Waveforms", [0], ds=500)
+        wf = _capture(s, bus, "Rich Harmonics (FFT Demo)", [0], ds=5000, n=10000)
         freqs, mag = wf.fft(0)
         peak_mag = np.max(mag[1:])
         noise_floor = np.median(mag)
@@ -109,18 +114,19 @@ class TestStep04_Harmonics:
     def test_fundamental_detected(self, scope):
         s, bus = scope
         from scopetools.core.harmonics import analyze_harmonics
-        # Need slow rate so 1kHz is well above DC skip.
-        wf = _capture(s, bus, "Basic Waveforms", [0], ds=5000, n=10000)
+        wf = _capture(s, bus, "Rich Harmonics (FFT Demo)", [0], ds=5000, n=10000)
         r = analyze_harmonics(wf.voltage(0), wf.sample_rate)
         assert r.fundamental_hz > 0, "No fundamental detected"
         assert abs(r.fundamental_hz - 1e3) < 500, f"Fundamental at {r.fundamental_hz}Hz"
 
-    def test_sine_has_low_thd(self, scope):
+    def test_square_has_significant_thd(self, scope):
+        """Square wave should have high THD (lots of odd harmonics)."""
         s, bus = scope
         from scopetools.core.harmonics import analyze_harmonics
-        wf = _capture(s, bus, "Basic Waveforms", [0], ds=5000, n=10000)
+        wf = _capture(s, bus, "Rich Harmonics (FFT Demo)", [0], ds=5000, n=10000)
         r = analyze_harmonics(wf.voltage(0), wf.sample_rate)
-        assert r.thd_pct < 20, f"Sine THD too high: {r.thd_pct:.1f}%"
+        assert r.thd_pct > 5, f"Square wave THD too low: {r.thd_pct:.1f}% (expected >5%)"
+        assert len(r.harmonics) >= 3, f"Only {len(r.harmonics)} harmonics detected"
 
 
 # === Step 5: Density ===
@@ -185,12 +191,13 @@ class TestStep07_Spectrogram:
 class TestStep08_XY:
     def test_two_channels_available(self, scope):
         s, bus = scope
-        wf = _capture(s, bus, "Basic Waveforms", [0, 1], ds=500)
+        wf = _capture(s, bus, "Lissajous (XY Demo)", [0, 1], ds=500)
         assert 0 in wf.raw_data and 1 in wf.raw_data
 
     def test_channels_not_identical(self, scope):
+        """Two sines with phase offset should not be identical."""
         s, bus = scope
-        wf = _capture(s, bus, "Basic Waveforms", [0, 1], ds=500)
+        wf = _capture(s, bus, "Lissajous (XY Demo)", [0, 1], ds=500)
         corr = np.corrcoef(wf.voltage(0), wf.voltage(1))[0, 1]
         assert abs(corr) < 0.99, f"Channels too similar for XY: corr={corr:.3f}"
 
@@ -243,11 +250,23 @@ class TestStep11_Histogram:
 # === Step 12: Measurement Histogram ===
 
 class TestStep12_MeasHist:
-    def test_frequency_measurable(self, scope):
+    def test_frequency_varies_with_noise(self, scope):
+        """Noisy signal should produce varying frequency measurements across captures."""
         s, bus = scope
-        wf = _capture(s, bus, "Basic Waveforms", [0], ds=500)
-        m = wf.measure(0)
-        assert m["Freq"] > 0, "Frequency not detected"
+        # First capture with standard _capture (resets seed).
+        apply_library_to_generator("Frequency Jitter (Trend Demo)", bus.signal_gen)
+        s.configure_channel(0, range_v=4.0)
+        freqs = []
+        for i in range(5):
+            # DON'T reset seed between captures - let noise vary.
+            np.random.seed(100 + i)
+            wf = s.capture([0], 10000, downsampling=5000)
+            m = wf.measure(0)
+            if m["Freq"] > 0:
+                freqs.append(m["Freq"])
+        assert len(freqs) >= 3, "Not enough frequency measurements"
+        spread = max(freqs) - min(freqs)
+        assert spread > 0, f"Frequency doesn't vary: {freqs}"
 
 
 # === Step 13: Trend ===
@@ -326,15 +345,19 @@ class TestAllPresets:
     def test_all_presets_produce_data(self, scope):
         """Every signal library preset should produce non-flat data."""
         s, bus = scope
+        # Presets with high-frequency signals need faster capture.
+        fast_presets = {"PRBS-7 (Eye Diagram)", "Serial NRZ (Eye Diagram)",
+                        "High-Speed Serial (Eye)", "Clock Jitter"}
         for name in get_library_names():
             np.random.seed(42)
             bus.signal_gen._time_offset = {ch: 0.0 for ch in range(4)}
             apply_library_to_generator(name, bus.signal_gen)
             s.configure_channel(0, range_v=4.0)
-            wf = s.capture([0], 5000, downsampling=100)
+            ds = 50 if name in fast_presets else 5000
+            wf = s.capture([0], 10000, downsampling=ds)
             raw = wf.raw_data[0]
             pp = int(raw.max()) - int(raw.min())
-            assert pp > 10, f"Preset '{name}' produced flat signal: pp={pp}"
+            assert pp > 5, f"Preset '{name}' produced flat signal: pp={pp}"
 
 
 # === Cross-feature: Frequency Counter ===

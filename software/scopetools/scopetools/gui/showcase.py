@@ -28,12 +28,12 @@ SHOWCASE_STEPS = [
      "NOISY SIGNAL: Clean vs noisy sine - demonstrates averaging and filtering",
      "setup_2ch", False),
 
-    (4, "FFT", "Basic Waveforms",
-     "FFT SPECTRUM: Frequency analysis with peak detection and averaging",
-     "setup_1ch", False),
+    (4, "FFT", "Rich Harmonics (FFT Demo)",
+     "FFT SPECTRUM: Square wave harmonics + multi-tone peaks with detection",
+     "setup_2ch", False),
 
-    (4, "Harmonics", "Basic Waveforms",
-     "HARMONICS: Individual harmonic amplitudes (dBc) with THD measurement",
+    (4, "Harmonics", "Rich Harmonics (FFT Demo)",
+     "HARMONICS: Square wave odd harmonics (3rd, 5th, 7th...) with THD",
      "setup_1ch", False),
 
     (6, "Density", "Basic Waveforms",
@@ -48,28 +48,28 @@ SHOWCASE_STEPS = [
      "SPECTROGRAM: FM modulated signal - time-frequency waterfall display",
      "setup_1ch", True),
 
-    (4, "XY", "Basic Waveforms",
-     "XY MODE: CH1 vs CH2 - Lissajous figure (same frequency, different phase)",
+    (4, "XY", "Lissajous (XY Demo)",
+     "XY MODE: Two sines with 90-degree phase offset - Lissajous circle",
      "setup_2ch", False),
 
     (5, "Jitter", "Clock Jitter",
      "JITTER ANALYSIS: Period histogram, RJ/DJ decomposition, bathtub curve",
      "setup_jitter", True),
 
-    (4, "Bode", "Basic Waveforms",
-     "BODE PLOT: Frequency response (gain + phase) from CH1 input to CH2 output",
+    (4, "Bode", "Rich Harmonics (FFT Demo)",
+     "BODE PLOT: Transfer function CH1 (square) to CH2 (multi-tone)",
      "setup_2ch", False),
 
     (4, "Hist", "Noisy Signal",
      "HISTOGRAM: Amplitude distribution - compare clean vs noisy signals",
      "setup_2ch", False),
 
-    (6, "M.Hist", "Basic Waveforms",
-     "MEASUREMENT HISTOGRAM: Frequency distribution over captures",
+    (6, "M.Hist", "Frequency Jitter (Trend Demo)",
+     "MEASUREMENT HISTOGRAM: Frequency distribution with jitter spread",
      "setup_1ch", False),
 
-    (6, "Trend", "Basic Waveforms",
-     "PARAMETER TRENDING: Track measurement drift over time",
+    (6, "Trend", "Frequency Jitter (Trend Demo)",
+     "PARAMETER TRENDING: Track frequency drift caused by noise",
      "setup_1ch", False),
 
     (4, "Time", "Serial NRZ (Eye Diagram)",
