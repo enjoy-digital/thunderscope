@@ -552,13 +552,21 @@ class ScopeApp:
         try:
             ds = self.downsampling
             ns = self.n_samples
-            fft_ds, fft_ns = self.fft_plot.get_capture_override()
-            if fft_ds is not None: ds = fft_ds
-            if fft_ns is not None: ns = fft_ns
-            eye_ds, eye_ns = self.eye_diagram.get_capture_override()
-            if eye_ds is not None and eye_ds < ds:
-                ds = eye_ds
-                ns = max(ns, eye_ns or 10000)
+            # Only apply capture overrides from the ACTIVE plot tab.
+            try:
+                active_tab = dpg.get_value("plot_tabs")
+            except Exception:
+                active_tab = None
+            if active_tab is not None:
+                tab_label = dpg.get_item_label(active_tab) if active_tab else ""
+                if tab_label == "FFT":
+                    fft_ds, fft_ns = self.fft_plot.get_capture_override()
+                    if fft_ds is not None: ds = fft_ds
+                    if fft_ns is not None: ns = fft_ns
+                elif tab_label == "Eye":
+                    eye_ds, eye_ns = self.eye_diagram.get_capture_override()
+                    if eye_ds is not None: ds = eye_ds
+                    if eye_ns is not None: ns = eye_ns
 
             waveform = self.scope.capture(self.active_channels, ns, ds)
 
