@@ -26,10 +26,11 @@ PROBE_VALUES  = {"1x": 1.0, "10x": 10.0, "100x": 100.0}
 
 class ChannelPanel:
     """Per-channel control panel matching real scope layout."""
-    def __init__(self, ch, color, on_changed_callback):
+    def __init__(self, ch, color, on_changed_callback, all_panels=None):
         self.ch = ch
         self.color = color
         self.on_changed = on_changed_callback
+        self.all_panels = all_panels  # Ref to dict of all 4 panels (for Solo).
         self.enabled = (ch == 0)
         self._vdiv_index = 6   # Default: 500 mV/div.
         self.coupling = "dc"
@@ -55,14 +56,16 @@ class ChannelPanel:
 
     def create(self, width=195, height=160):
         with dpg.child_window(width=width, height=height, tag=f"ch_panel_{self.ch}"):
-            # Row 1: Channel name + On/Off + Coupling.
+            # Row 1: Channel name + On/Off + Solo + Coupling.
             with dpg.group(horizontal=True):
                 dpg.add_text(f"CH{self.ch + 1}", color=self.color)
-                dpg.add_spacer(width=3)
+                dpg.add_spacer(width=2)
                 dpg.add_checkbox(
                     label="", default_value=self.enabled,
                     tag=f"ch{self.ch}_enable", callback=self._on_enable)
-                dpg.add_spacer(width=6)
+                b = dpg.add_button(label="S", callback=self._on_solo, width=18)
+                with dpg.tooltip(b): dpg.add_text("Solo: show only this channel")
+                dpg.add_spacer(width=3)
                 c = dpg.add_combo(
                     ["DC", "AC"], default_value="DC", label="",
                     tag=f"ch{self.ch}_coupling", callback=self._on_coupling, width=40)
@@ -108,6 +111,15 @@ class ChannelPanel:
 
         # Set initial visual state.
         self._update_visual_state()
+
+    def _on_solo(self):
+        """Solo: enable only this channel, disable all others."""
+        if self.all_panels:
+            for ch_idx, panel in self.all_panels.items():
+                panel.enabled = (ch_idx == self.ch)
+                dpg.set_value(f"ch{ch_idx}_enable", panel.enabled)
+                panel._update_visual_state()
+        self.on_changed()
 
     def _on_enable(self, sender, value):
         self.enabled = value

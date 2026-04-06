@@ -40,6 +40,9 @@ from scopetools.gui.test_panel import TestPanel
 from scopetools.gui.anomaly_panel import AnomalyPanel
 from scopetools.gui.library_panel import LibraryPanel
 from scopetools.gui.siggen_panel import SigGenPanel
+from scopetools.gui.command_input import CommandInput
+from scopetools.gui.alert_panel import AlertPanel
+from scopetools.gui.logger_panel import LoggerPanel
 
 # Scope GUI Application ---------------------------------------------------------------------------
 
@@ -155,6 +158,10 @@ class ScopeApp:
                 dpg.add_spacer(width=8)
                 dpg.add_text("", tag="status_text", color=(110, 110, 110))
 
+            # ========== COMMAND INPUT (Bloomberg-style) ==========
+            self.command_input = CommandInput(self._execute_command)
+            self.command_input.create()
+
             # ========== WAVEFORM DISPLAY (the star - 60% of screen) ==========
             with dpg.tab_bar(tag="plot_tabs"):
                 # Primary views.
@@ -201,10 +208,11 @@ class ScopeApp:
 
             # ========== INSTRUMENT CONTROLS (compact, one row) ==========
             with dpg.group(horizontal=True):
-                # Channels.
+                # Channels (pass all_panels ref for Solo feature).
                 for ch in range(4):
                     self.channel_panels[ch] = ChannelPanel(
-                        ch, CHANNEL_COLORS[ch], self._on_channel_changed)
+                        ch, CHANNEL_COLORS[ch], self._on_channel_changed,
+                        all_panels=self.channel_panels)
                     self.channel_panels[ch].create(width=210, height=CTRL_H)
                     dpg.add_spacer(width=2)
 
@@ -255,13 +263,16 @@ class ScopeApp:
                 with dpg.tab(label="Test"):
                     with dpg.group(horizontal=True):
                         self.test_panel = TestPanel(self._get_waveform)
-                        self.test_panel.create(width=320, height=CTRL_H)
+                        self.test_panel.create(width=280, height=CTRL_H)
                         dpg.add_spacer(width=3)
                         self.anomaly_panel = AnomalyPanel()
-                        self.anomaly_panel.create(width=280, height=CTRL_H)
+                        self.anomaly_panel.create(width=250, height=CTRL_H)
+                        dpg.add_spacer(width=3)
+                        self.alert_panel = AlertPanel()
+                        self.alert_panel.create(width=330, height=CTRL_H)
                         dpg.add_spacer(width=3)
                         self.library_panel = LibraryPanel(self.scope)
-                        self.library_panel.create(width=320, height=CTRL_H)
+                        self.library_panel.create(width=280, height=CTRL_H)
 
                 with dpg.tab(label="File"):
                     with dpg.group(horizontal=True):
@@ -269,7 +280,10 @@ class ScopeApp:
                         self.export_panel.create(width=260, height=CTRL_H)
                         dpg.add_spacer(width=3)
                         self.notebook_panel = NotebookPanel(self._get_waveform)
-                        self.notebook_panel.create(width=360, height=CTRL_H)
+                        self.notebook_panel.create(width=320, height=CTRL_H)
+                        dpg.add_spacer(width=3)
+                        self.logger_panel = LoggerPanel()
+                        self.logger_panel.create(width=250, height=CTRL_H)
 
             # ========== STATUS BAR (minimal) ==========
             with dpg.group(horizontal=True):
@@ -465,6 +479,58 @@ class ScopeApp:
         ax.legend(facecolor="#111",edgecolor="#333",labelcolor="white")
         fig.savefig(fn,dpi=150,bbox_inches="tight",facecolor="black"); plt.close(fig)
 
+    def _execute_command(self, cmd):
+        """Execute a parsed command from the command input bar."""
+        action = cmd.get("action")
+        if action == "run": self._on_run()
+        elif action == "stop": self._on_stop()
+        elif action == "single": self._on_single()
+        elif action == "auto_setup": self._on_auto_setup()
+        elif action == "screenshot": self._on_screenshot()
+        elif action == "default": self._on_default_setup()
+        elif action == "ch_enable":
+            ch = cmd["ch"]
+            if 0 <= ch <= 3:
+                self.channel_panels[ch].enabled = cmd["enabled"]
+                dpg.set_value(f"ch{ch}_enable", cmd["enabled"])
+                self.channel_panels[ch]._update_visual_state()
+                self._on_channel_changed()
+        elif action == "ch_coupling":
+            ch = cmd["ch"]
+            if 0 <= ch <= 3:
+                self.channel_panels[ch].coupling = cmd["coupling"]
+                dpg.set_value(f"ch{ch}_coupling", cmd["coupling"].upper())
+                self._on_channel_changed()
+        elif action == "ch_vdiv":
+            ch = cmd["ch"]
+            vdiv = cmd["vdiv"]
+            if 0 <= ch <= 3:
+                from scopetools.gui.channel_panel import VDIV_STEPS
+                for idx, (label, val) in enumerate(VDIV_STEPS):
+                    if abs(val - vdiv) / max(val, 1e-9) < 0.3:
+                        self.channel_panels[ch]._vdiv_index = idx
+                        self.channel_panels[ch]._update_vdiv()
+                        break
+        elif action == "timebase":
+            from scopetools.gui.timebase_panel import TIME_DIV_STEPS
+            td = cmd["time_div"]
+            for idx, (label, val) in enumerate(TIME_DIV_STEPS):
+                if abs(val - td) / max(val, 1e-12) < 0.3:
+                    self.timebase_panel._step_index = idx
+                    self.timebase_panel._apply()
+                    break
+        elif action == "trig_mode":
+            self.trigger_panel.trigger.mode = cmd["mode"]
+            dpg.set_value("trig_type", cmd["mode"].capitalize())
+        elif action == "trig_edge":
+            self.trigger_panel.trigger.mode = "edge"
+            self.trigger_panel.trigger.level = cmd["level"]
+            dpg.set_value("trig_type", "Edge")
+            dpg.set_value("trig_level", cmd["level"])
+        elif action == "log":
+            if cmd["state"] == "start": self.logger_panel._on_start()
+            else: self.logger_panel._on_stop()
+
     def _on_channel_changed(self):
         self.active_channels = [ch for ch in range(4) if self.channel_panels[ch].enabled]
         if not self.active_channels:
@@ -547,9 +613,11 @@ class ScopeApp:
         elif tab == "Trend":   self.trending_panel.update(waveform)
         elif tab == "Zoom":    self.zoom_plot.update(waveform)
 
-        # Always update measurements and anomaly (lightweight).
+        # Always update lightweight panels.
         self.measurements_panel.update(waveform)
         self.anomaly_panel.update(waveform)
+        self.alert_panel.update(waveform)
+        self.logger_panel.log(waveform)
 
         if hasattr(self, 'search_panel'):
             self.search_panel._on_search_cb = lambda: self.search_panel.search_waveform(waveform)
