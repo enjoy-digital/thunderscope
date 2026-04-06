@@ -44,6 +44,8 @@ from scopetools.gui.command_input import CommandInput
 from scopetools.gui.alert_panel import AlertPanel
 from scopetools.gui.logger_panel import LoggerPanel
 from scopetools.gui.bode_plot import BodePlot
+from scopetools.gui.harmonics_plot import HarmonicsPlot
+from scopetools.gui.counter_panel import CounterPanel
 from scopetools.core.undo import UndoManager
 
 # Scope GUI Application ---------------------------------------------------------------------------
@@ -194,6 +196,9 @@ class ScopeApp:
                 with dpg.tab(label="Bode"):
                     self.bode_plot = BodePlot()
                     self.bode_plot.create(height=PLOT_H)
+                with dpg.tab(label="Harmonics"):
+                    self.harmonics_plot = HarmonicsPlot()
+                    self.harmonics_plot.create(height=PLOT_H)
                 with dpg.tab(label="Hist"):
                     self.histogram_plot = HistogramPlot(CHANNEL_COLORS)
                     self.histogram_plot.create(height=PLOT_H)
@@ -247,10 +252,13 @@ class ScopeApp:
                 with dpg.tab(label="Measure"):
                     with dpg.group(horizontal=True):
                         self.measurements_panel = MeasurementsPanel(CHANNEL_COLORS)
-                        self.measurements_panel.create(width=650, height=CTRL_H)
+                        self.measurements_panel.create(width=550, height=CTRL_H)
                         dpg.add_spacer(width=3)
                         self.spectral_panel = SpectralPanel(CHANNEL_COLORS)
-                        self.spectral_panel.create(width=320, height=CTRL_H)
+                        self.spectral_panel.create(width=300, height=CTRL_H)
+                        dpg.add_spacer(width=3)
+                        self.counter_panel = CounterPanel()
+                        self.counter_panel.create(width=340, height=CTRL_H)
 
                 with dpg.tab(label="Analyze"):
                     with dpg.group(horizontal=True):
@@ -644,7 +652,8 @@ class ScopeApp:
         elif tab == "Eye":     self.eye_diagram.update(waveform)
         elif tab == "Spectro": self.spectrogram_plot.update(waveform)
         elif tab == "Jitter":  self.jitter_panel.update(waveform)
-        elif tab == "Bode":    self.bode_plot.update(waveform)
+        elif tab == "Bode":      self.bode_plot.update(waveform)
+        elif tab == "Harmonics": self.harmonics_plot.update(waveform)
         elif tab == "Hist":    self.histogram_plot.update(waveform)
         elif tab == "M.Hist":  self.meas_histogram.update(waveform)
         elif tab == "Trend":   self.trending_panel.update(waveform)
@@ -654,6 +663,7 @@ class ScopeApp:
         self.measurements_panel.update(waveform)
         self.anomaly_panel.update(waveform)
         self.alert_panel.update(waveform)
+        self.counter_panel.update(waveform)
         self.logger_panel.log(waveform)
 
         if hasattr(self, 'search_panel'):

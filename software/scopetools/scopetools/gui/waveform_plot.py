@@ -161,8 +161,13 @@ class WaveformPlot:
             dpg.add_text("  ", color=(40, 40, 40))
             dpg.add_text("Trig: ---", tag="info_trigger", color=(255, 130, 80))
 
-        # --- Cursor readout ---
-        dpg.add_text("Cursors: dT=---  dV=---", tag="cursor_readout", color=(140, 140, 140))
+        # --- Cursor readout + Clipping warning + Measurement annotation ---
+        with dpg.group(horizontal=True):
+            dpg.add_text("Cursors: dT=---  dV=---", tag="cursor_readout", color=(140, 140, 140))
+            dpg.add_spacer(width=20)
+            dpg.add_text("", tag="clipping_warning", color=(255, 40, 40))
+            dpg.add_spacer(width=20)
+            dpg.add_text("", tag="meas_annotation", color=(200, 200, 200))
 
     def set_trigger_level(self, level_v):
         """Update the trigger level indicator on the plot."""
@@ -256,6 +261,28 @@ class WaveformPlot:
             dpg.fit_axis_data("x_axis")
             dpg.fit_axis_data("y_axis")
             self._first_update = False
+
+        # --- Clipping detection ---
+        clipping_chs = []
+        for ch in waveform.channel_list:
+            raw = waveform.raw_data[ch]
+            if np.any(raw <= 1) or np.any(raw >= 254):
+                clipping_chs.append(f"CH{ch+1}")
+        if clipping_chs:
+            dpg.set_value("clipping_warning", f"CLIPPING: {', '.join(clipping_chs)}")
+        else:
+            dpg.set_value("clipping_warning", "")
+
+        # --- On-plot measurement annotation ---
+        if waveform.channel_list:
+            ch = waveform.channel_list[0]
+            m = waveform.measure(ch)
+            freq = m.get("Freq", 0)
+            vpp = m.get("Vpp", 0)
+            f_str = f"{freq/1e3:.2f}kHz" if freq >= 1e3 else f"{freq:.0f}Hz"
+            v_str = f"{vpp:.3f}V" if vpp >= 0.1 else f"{vpp*1e3:.1f}mV"
+            dpg.set_value("meas_annotation",
+                f"CH{ch+1}: Vpp={v_str}  f={f_str}")
 
     def set_axis_limits(self, x_max_us=None, y_range_v=None,
                         time_div_s=None, v_div=None):
