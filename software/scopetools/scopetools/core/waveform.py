@@ -148,8 +148,12 @@ class Waveform:
         """
         v = self.voltage(ch)
         n = len(v)
+        _zero = {"Vmax": 0, "Vmin": 0, "Vpp": 0, "Vtop": 0, "Vbase": 0, "Vamp": 0,
+                 "Vmean": 0, "Vrms": 0, "Overshoot": 0, "Preshoot": 0,
+                 "Freq": 0, "Period": 0, "Rise": 0, "Fall": 0,
+                 "+Width": 0, "-Width": 0, "Duty": 0}
         if n < 4:
-            return {}
+            return _zero
 
         dt = 1.0 / self.sample_rate
 

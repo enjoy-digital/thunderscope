@@ -62,17 +62,41 @@ class FrequencyCounter:
 
         threshold = self.threshold
 
-        # Find rising-edge crossings with linear interpolation for sub-sample precision.
+        # Find crossings with hysteresis to reject noise bouncing.
+        # State machine: LOW -> RISING -> HIGH -> FALLING -> LOW.
+        vpp = np.max(voltage) - np.min(voltage)
+        hyst = vpp * 0.1  # 10% of Vpp hysteresis band.
+        thresh_hi = threshold + hyst
+        thresh_lo = threshold - hyst
+
         rising_times = []
         falling_times = []
+        state = "low" if voltage[0] < threshold else "high"
+
         for i in range(n - 1):
-            if voltage[i] < threshold and voltage[i + 1] >= threshold:
-                # Linear interpolation for exact crossing time.
-                frac = (threshold - voltage[i]) / (voltage[i + 1] - voltage[i] + 1e-30)
-                rising_times.append((i + frac) / sr)
-            elif voltage[i] >= threshold and voltage[i + 1] < threshold:
-                frac = (voltage[i] - threshold) / (voltage[i] - voltage[i + 1] + 1e-30)
-                falling_times.append((i + frac) / sr)
+            if state == "low":
+                # In low state: look for rising crossing of threshold.
+                if voltage[i] < threshold and voltage[i + 1] >= threshold:
+                    frac = (threshold - voltage[i]) / (voltage[i + 1] - voltage[i] + 1e-30)
+                    rising_times.append((i + frac) / sr)
+                    state = "rising"
+            elif state == "rising":
+                # Must go above thresh_hi to confirm the transition.
+                if voltage[i] >= thresh_hi:
+                    state = "high"
+                elif voltage[i] < thresh_lo:
+                    state = "low"  # False alarm, went back down.
+            elif state == "high":
+                # In high state: look for falling crossing of threshold.
+                if voltage[i] >= threshold and voltage[i + 1] < threshold:
+                    frac = (voltage[i] - threshold) / (voltage[i] - voltage[i + 1] + 1e-30)
+                    falling_times.append((i + frac) / sr)
+                    state = "falling"
+            elif state == "falling":
+                if voltage[i] <= thresh_lo:
+                    state = "low"
+                elif voltage[i] > thresh_hi:
+                    state = "high"  # False alarm.
 
         if len(rising_times) < 2:
             return CounterResult(edge_count=len(rising_times))
