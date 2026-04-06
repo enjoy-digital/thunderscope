@@ -47,6 +47,7 @@ from scopetools.gui.bode_plot import BodePlot
 from scopetools.gui.harmonics_plot import HarmonicsPlot
 from scopetools.gui.counter_panel import CounterPanel
 from scopetools.core.undo import UndoManager
+from scopetools.gui.showcase import Showcase
 
 # Scope GUI Application ---------------------------------------------------------------------------
 
@@ -74,8 +75,9 @@ class ScopeApp:
 
     Keyboard: Space=Run/Stop  S=Single  A=Auto  F=Fit  P=Persist
     """
-    def __init__(self, scope_driver):
+    def __init__(self, scope_driver, showcase=False):
         self.scope = scope_driver
+        self._showcase_mode = showcase
         self.running = False
         self.single_shot = False
         self.current_waveform = None
@@ -778,14 +780,19 @@ class ScopeApp:
             self._on_auto_setup()
         self._on_run()
 
-        # Welcome on first launch.
-        from scopetools.core.presets import SESSION_FILE
-        if not os.path.exists(SESSION_FILE):
-            from scopetools.gui.welcome import show_welcome
-            show_welcome()
+        # Showcase or welcome.
+        self._showcase = Showcase(self)
+        if self._showcase_mode:
+            self._showcase.start()
+        else:
+            from scopetools.core.presets import SESSION_FILE
+            if not os.path.exists(SESSION_FILE):
+                from scopetools.gui.welcome import show_welcome
+                show_welcome()
 
         while dpg.is_dearpygui_running():
             self._update()
+            self._showcase.update()
             dpg.render_dearpygui_frame()
 
         self._save_session()

@@ -302,7 +302,8 @@ def cmd_gui(args):
     scope = ScopeDriver(bus)
     scope.init()
 
-    app = ScopeApp(scope)
+    showcase = getattr(args, 'showcase', False)
+    app = ScopeApp(scope, showcase=showcase)
     app.run()
 
     bus.close()
@@ -440,6 +441,8 @@ def main():
     # gui.
     p_gui = subparsers.add_parser("gui", help="Launch oscilloscope GUI")
     add_common_args(p_gui)
+    p_gui.add_argument("--showcase", action="store_true",
+                        help="Showcase mode: auto-cycle through features with banners.")
     p_gui.set_defaults(func=cmd_gui)
 
     # scpi.
