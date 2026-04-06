@@ -50,11 +50,11 @@ SIGNAL_LIBRARY = {
         },
     },
     "Noisy Signal": {
-        "description": "Clean sine vs noisy sine. Demonstrates averaging and filtering.",
+        "description": "Clean sine vs increasingly noisy. CH1=clean, CH2=noisy, CH3=very noisy.",
         "channels": {
-            0: {"type": "sine", "freq": 1e3, "amp": 0.6, "noise": 0.0},
-            1: {"type": "sine", "freq": 1e3, "amp": 0.6, "noise": 0.2},
-            2: {"type": "sine", "freq": 1e3, "amp": 0.6, "noise": 0.4},
+            0: {"type": "sine", "freq": 1e3, "amp": 0.3, "noise": 0.01},
+            1: {"type": "sine", "freq": 1e3, "amp": 0.3, "noise": 0.4},
+            2: {"type": "sine", "freq": 1e3, "amp": 0.3, "noise": 0.8},
         },
     },
     "Multi-Tone (IMD Test)": {
