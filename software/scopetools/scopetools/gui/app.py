@@ -16,6 +16,8 @@ from scopetools.gui.fft_plot import FFTPlot
 from scopetools.gui.xy_plot import XYPlot
 from scopetools.gui.zoom_plot import ZoomPlot
 from scopetools.gui.histogram_plot import HistogramPlot
+from scopetools.gui.density_plot import DensityPlot
+from scopetools.gui.meas_histogram import MeasHistogramPlot
 from scopetools.gui.spectrogram_plot import SpectrogramPlot
 from scopetools.gui.eye_diagram import EyeDiagram
 from scopetools.gui.channel_panel import ChannelPanel
@@ -29,8 +31,6 @@ from scopetools.gui.reference_panel import ReferencePanel
 from scopetools.gui.mask_panel import MaskPanel
 from scopetools.gui.recorder_panel import RecorderPanel
 from scopetools.gui.export_panel import ExportPanel
-from scopetools.gui.density_plot import DensityPlot
-from scopetools.gui.meas_histogram import MeasHistogramPlot
 from scopetools.gui.jitter_panel import JitterPanel
 from scopetools.gui.trending_panel import TrendingPanel
 from scopetools.gui.search_panel import SearchPanel
@@ -44,24 +44,26 @@ from scopetools.gui.siggen_panel import SigGenPanel
 # Scope GUI Application ---------------------------------------------------------------------------
 
 CHANNEL_COLORS = {
-    0: (255, 255, 0,   255),  # Yellow  - CH1
-    1: (0,   255, 255, 255),  # Cyan    - CH2
-    2: (255, 0,   255, 255),  # Magenta - CH3
-    3: (0,   255, 0,   255),  # Green   - CH4
+    0: (255, 255, 0,   255),  # CH1 Yellow
+    1: (0,   255, 255, 255),  # CH2 Cyan
+    2: (255, 0,   255, 255),  # CH3 Magenta
+    3: (0,   255, 0,   255),  # CH4 Green
 }
 
-CTRL_H = 155  # Control panel height.
+# Design system: heights tuned so waveform dominates the screen.
+PLOT_H  = 560   # Waveform plot: ~52% of 1080.
+CTRL_H  = 130   # Control panels: compact.
+SIGGEN_H = 80   # Signal gen bar: minimal.
+
 
 class ScopeApp:
-    """Professional oscilloscope GUI.
+    """360nosc0pe oscilloscope GUI.
 
-    Layout (1920x1080):
-        Toolbar (30px)
-        Plot tabs: Time | FFT | XY | Zoom | Histogram (530px)
-        Info bar (20px)
-        Channel panels: CH1-CH4 side by side (160px)
-        Control tabs: Horizontal | Trigger | Acquire | Math | Measure | Filter | Ref | Mask | Record | Export (160px)
-        Status bar (25px)
+    Design philosophy (Ive/Tufte/Rams):
+        - The waveform is 60% of the screen (the reason this tool exists).
+        - Controls are compact and organized by workflow, not by feature count.
+        - Active elements glow, inactive elements fade.
+        - Every pixel shows data or helps read data.
 
     Keyboard: Space=Run/Stop  S=Single  A=Auto  F=Fit  P=Persist
     """
@@ -80,226 +82,211 @@ class ScopeApp:
         self._is_demo = hasattr(scope_driver.bus, 'signal_gen')
         self._screenshot_counter = 0
 
-    # Theme ----------------------------------------------------------------------------------------
+    # ---- Theme ----
 
     def _setup_theme(self):
         with dpg.theme() as self.global_theme:
             with dpg.theme_component(dpg.mvAll):
-                dpg.add_theme_color(dpg.mvThemeCol_WindowBg,        (12, 12, 14),    category=dpg.mvThemeCat_Core)
-                dpg.add_theme_color(dpg.mvThemeCol_ChildBg,         (20, 20, 25),    category=dpg.mvThemeCat_Core)
-                dpg.add_theme_color(dpg.mvThemeCol_FrameBg,         (30, 30, 36),    category=dpg.mvThemeCat_Core)
-                dpg.add_theme_color(dpg.mvThemeCol_Button,          (38, 38, 65),    category=dpg.mvThemeCat_Core)
-                dpg.add_theme_color(dpg.mvThemeCol_ButtonHovered,   (50, 50, 90),    category=dpg.mvThemeCat_Core)
-                dpg.add_theme_color(dpg.mvThemeCol_ButtonActive,    (65, 65, 115),   category=dpg.mvThemeCat_Core)
-                dpg.add_theme_color(dpg.mvThemeCol_Tab,             (28, 28, 45),    category=dpg.mvThemeCat_Core)
-                dpg.add_theme_color(dpg.mvThemeCol_TabActive,       (48, 48, 85),    category=dpg.mvThemeCat_Core)
-                dpg.add_theme_color(dpg.mvThemeCol_TabHovered,      (60, 60, 105),   category=dpg.mvThemeCat_Core)
-                dpg.add_theme_color(dpg.mvThemeCol_Separator,       (35, 35, 50),    category=dpg.mvThemeCat_Core)
-                dpg.add_theme_color(dpg.mvThemeCol_CheckMark,       (90, 170, 255),  category=dpg.mvThemeCat_Core)
-                dpg.add_theme_style(dpg.mvStyleVar_FrameRounding,   3, category=dpg.mvThemeCat_Core)
-                dpg.add_theme_style(dpg.mvStyleVar_WindowPadding,   6, 3, category=dpg.mvThemeCat_Core)
-                dpg.add_theme_style(dpg.mvStyleVar_ItemSpacing,     5, 2, category=dpg.mvThemeCat_Core)
-                dpg.add_theme_style(dpg.mvStyleVar_FramePadding,    4, 2, category=dpg.mvThemeCat_Core)
+                dpg.add_theme_color(dpg.mvThemeCol_WindowBg,      (10, 10, 12),    category=dpg.mvThemeCat_Core)
+                dpg.add_theme_color(dpg.mvThemeCol_ChildBg,       (18, 18, 22),    category=dpg.mvThemeCat_Core)
+                dpg.add_theme_color(dpg.mvThemeCol_FrameBg,       (28, 28, 34),    category=dpg.mvThemeCat_Core)
+                dpg.add_theme_color(dpg.mvThemeCol_Button,        (35, 35, 60),    category=dpg.mvThemeCat_Core)
+                dpg.add_theme_color(dpg.mvThemeCol_ButtonHovered, (48, 48, 85),    category=dpg.mvThemeCat_Core)
+                dpg.add_theme_color(dpg.mvThemeCol_ButtonActive,  (60, 60, 110),   category=dpg.mvThemeCat_Core)
+                dpg.add_theme_color(dpg.mvThemeCol_Tab,           (22, 22, 38),    category=dpg.mvThemeCat_Core)
+                dpg.add_theme_color(dpg.mvThemeCol_TabActive,     (40, 40, 75),    category=dpg.mvThemeCat_Core)
+                dpg.add_theme_color(dpg.mvThemeCol_TabHovered,    (55, 55, 100),   category=dpg.mvThemeCat_Core)
+                dpg.add_theme_color(dpg.mvThemeCol_Separator,     (30, 30, 42),    category=dpg.mvThemeCat_Core)
+                dpg.add_theme_color(dpg.mvThemeCol_CheckMark,     (80, 170, 255),  category=dpg.mvThemeCat_Core)
+                dpg.add_theme_color(dpg.mvThemeCol_SliderGrab,    (60, 130, 220),  category=dpg.mvThemeCat_Core)
+                dpg.add_theme_style(dpg.mvStyleVar_FrameRounding,   2,   category=dpg.mvThemeCat_Core)
+                dpg.add_theme_style(dpg.mvStyleVar_WindowPadding,   4, 2, category=dpg.mvThemeCat_Core)
+                dpg.add_theme_style(dpg.mvStyleVar_ItemSpacing,     4, 2, category=dpg.mvThemeCat_Core)
+                dpg.add_theme_style(dpg.mvStyleVar_FramePadding,    3, 1, category=dpg.mvThemeCat_Core)
+                dpg.add_theme_style(dpg.mvStyleVar_TabRounding,     2,   category=dpg.mvThemeCat_Core)
         dpg.bind_theme(self.global_theme)
 
-        # Button themes.
+        # Colored action buttons.
         self._btn_themes = {}
-        for name, color in [("run", (30,80,30)), ("stop", (80,30,30)), ("auto", (80,60,20))]:
+        for name, clr in [("run",(25,75,25)), ("stop",(75,25,25)), ("auto",(75,55,15))]:
             with dpg.theme() as t:
                 with dpg.theme_component(dpg.mvButton):
-                    dpg.add_theme_color(dpg.mvThemeCol_Button,        color, category=dpg.mvThemeCat_Core)
+                    dpg.add_theme_color(dpg.mvThemeCol_Button,        clr, category=dpg.mvThemeCat_Core)
                     dpg.add_theme_color(dpg.mvThemeCol_ButtonHovered,
-                        tuple(min(c+30,255) for c in color), category=dpg.mvThemeCat_Core)
+                        tuple(min(c+30,255) for c in clr), category=dpg.mvThemeCat_Core)
                     dpg.add_theme_color(dpg.mvThemeCol_ButtonActive,
-                        tuple(min(c+60,255) for c in color), category=dpg.mvThemeCat_Core)
+                        tuple(min(c+55,255) for c in clr), category=dpg.mvThemeCat_Core)
             self._btn_themes[name] = t
 
-    # GUI Layout -----------------------------------------------------------------------------------
+    # ---- GUI Layout ----
 
     def _setup_gui(self):
         with dpg.window(tag="main_window"):
 
-            # =================== TOOLBAR ===================
+            # ========== TOOLBAR (compact: action cluster | options | status) ==========
             with dpg.group(horizontal=True):
-                b = dpg.add_button(label="  Run  ",  callback=self._on_run)
+                # -- Action cluster --
+                b = dpg.add_button(label=" Run ", callback=self._on_run, tag="btn_run")
                 dpg.bind_item_theme(b, self._btn_themes["run"])
-                with dpg.tooltip(b): dpg.add_text("Start continuous acquisition [Space]")
-
-                b = dpg.add_button(label="  Stop  ", callback=self._on_stop)
+                b = dpg.add_button(label=" Stop ", callback=self._on_stop)
                 dpg.bind_item_theme(b, self._btn_themes["stop"])
-                with dpg.tooltip(b): dpg.add_text("Stop acquisition [Space]")
-
-                b = dpg.add_button(label=" Single ", callback=self._on_single)
-                with dpg.tooltip(b): dpg.add_text("Single shot capture [S]")
-
-                dpg.add_spacer(width=6)
+                dpg.add_button(label=" Single ", callback=self._on_single)
                 b = dpg.add_button(label=" Auto ", callback=self._on_auto_setup)
                 dpg.bind_item_theme(b, self._btn_themes["auto"])
-                with dpg.tooltip(b): dpg.add_text("Auto-detect signal and optimize settings [A]")
 
-                dpg.add_spacer(width=10)
-                cb = dpg.add_checkbox(label="Fit", default_value=True, tag="cb_autofit",
-                                      callback=lambda s,v: self.waveform_plot.set_auto_fit(v))
-                with dpg.tooltip(cb): dpg.add_text("Auto-fit axes to data [F]")
+                dpg.add_text(" | ", color=(30,30,40))
 
-                cb = dpg.add_checkbox(label="Persist", default_value=False,
-                                      callback=lambda s,v: self.waveform_plot.set_persistence(v))
-                with dpg.tooltip(cb): dpg.add_text("Phosphor persistence mode [P]")
+                # -- Options --
+                dpg.add_checkbox(label="Fit", default_value=True, tag="cb_autofit",
+                                 callback=lambda s,v: self.waveform_plot.set_auto_fit(v))
+                dpg.add_checkbox(label="Persist", default_value=False,
+                                 callback=lambda s,v: self.waveform_plot.set_persistence(v))
 
-                dpg.add_spacer(width=10)
-                b = dpg.add_button(label="Screenshot", callback=self._on_screenshot)
-                with dpg.tooltip(b): dpg.add_text("Save screenshot as PNG")
+                dpg.add_text(" | ", color=(30,30,40))
+                dpg.add_button(label="Snap", callback=self._on_screenshot)
+                dpg.add_button(label="Save", callback=self._on_save_preset)
+                dpg.add_button(label="Load", callback=self._on_load_preset)
+                dpg.add_button(label="Dflt", callback=self._on_default_setup)
 
-                dpg.add_spacer(width=6)
-                b = dpg.add_button(label="Save Preset", callback=self._on_save_preset)
-                with dpg.tooltip(b): dpg.add_text("Save current settings as a named preset")
+                dpg.add_text(" | ", color=(30,30,40))
 
-                b = dpg.add_button(label="Load Preset", callback=self._on_load_preset)
-                with dpg.tooltip(b): dpg.add_text("Load a saved preset")
+                # -- Status (right-aligned feel) --
+                dpg.add_text("360nosc0pe", color=(55, 120, 230))
+                dpg.add_spacer(width=8)
+                dpg.add_text("", tag="status_text", color=(110, 110, 110))
 
-                dpg.add_spacer(width=6)
-                b = dpg.add_button(label="Default", callback=self._on_default_setup)
-                with dpg.tooltip(b): dpg.add_text("Reset to default settings")
-
-                dpg.add_spacer(width=15)
-                dpg.add_text("360nosc0pe", color=(65, 140, 255))
-                dpg.add_spacer(width=6)
-                dpg.add_text("", tag="status_text", color=(130, 130, 130))
-
-            # =================== PLOT TABS ===================
+            # ========== WAVEFORM DISPLAY (the star - 60% of screen) ==========
             with dpg.tab_bar(tag="plot_tabs"):
-                with dpg.tab(label=" Time "):
+                # Primary views.
+                with dpg.tab(label="Time"):
                     self.waveform_plot = WaveformPlot(CHANNEL_COLORS)
-                    self.waveform_plot.create(height=490)
-                with dpg.tab(label=" FFT "):
+                    self.waveform_plot.create(height=PLOT_H)
+                with dpg.tab(label="FFT"):
                     self.fft_plot = FFTPlot(CHANNEL_COLORS)
-                    self.fft_plot.create(height=490)
-                with dpg.tab(label=" XY "):
-                    self.xy_plot = XYPlot()
-                    self.xy_plot.create(height=490)
-                with dpg.tab(label=" Density "):
+                    self.fft_plot.create(height=PLOT_H)
+                with dpg.tab(label="Density"):
                     self.density_plot = DensityPlot(CHANNEL_COLORS)
-                    self.density_plot.create(height=490)
-                with dpg.tab(label=" Histogram "):
-                    self.histogram_plot = HistogramPlot(CHANNEL_COLORS)
-                    self.histogram_plot.create(height=490)
-                with dpg.tab(label=" Meas Hist "):
-                    self.meas_histogram = MeasHistogramPlot()
-                    self.meas_histogram.create(height=490)
-                with dpg.tab(label=" Spectrogram "):
-                    self.spectrogram_plot = SpectrogramPlot()
-                    self.spectrogram_plot.create(height=490)
-                with dpg.tab(label=" Eye "):
+                    self.density_plot.create(height=PLOT_H)
+                # Analysis views.
+                with dpg.tab(label="XY"):
+                    self.xy_plot = XYPlot()
+                    self.xy_plot.create(height=PLOT_H)
+                with dpg.tab(label="Eye"):
                     self.eye_diagram = EyeDiagram(CHANNEL_COLORS)
-                    self.eye_diagram.create(height=490)
-                with dpg.tab(label=" Jitter "):
+                    self.eye_diagram.create(height=PLOT_H)
+                with dpg.tab(label="Spectro"):
+                    self.spectrogram_plot = SpectrogramPlot()
+                    self.spectrogram_plot.create(height=PLOT_H)
+                with dpg.tab(label="Jitter"):
                     self.jitter_panel = JitterPanel(CHANNEL_COLORS)
-                    self.jitter_panel.create(height=490)
-                with dpg.tab(label=" Trend "):
+                    self.jitter_panel.create(height=PLOT_H)
+                # Statistics views.
+                with dpg.tab(label="Hist"):
+                    self.histogram_plot = HistogramPlot(CHANNEL_COLORS)
+                    self.histogram_plot.create(height=PLOT_H)
+                with dpg.tab(label="M.Hist"):
+                    self.meas_histogram = MeasHistogramPlot()
+                    self.meas_histogram.create(height=PLOT_H)
+                with dpg.tab(label="Trend"):
                     self.trending_panel = TrendingPanel()
-                    self.trending_panel.create(height=490)
-                with dpg.tab(label=" Zoom "):
+                    self.trending_panel.create(height=PLOT_H)
+                with dpg.tab(label="Zoom"):
                     self.zoom_plot = ZoomPlot(CHANNEL_COLORS)
-                    self.zoom_plot.create(overview_h=160, detail_h=310)
+                    self.zoom_plot.create(overview_h=180, detail_h=PLOT_H - 200)
 
-            # =================== SIGNAL GENERATOR (demo mode only) ===================
+            # ========== SIGNAL GENERATOR (demo mode, compact) ==========
             if self._is_demo:
                 self.siggen_panel = SigGenPanel(self.scope)
                 self.siggen_panel.create()
 
-            # =================== CHANNEL PANELS (always visible) ===================
+            # ========== INSTRUMENT CONTROLS (compact, one row) ==========
             with dpg.group(horizontal=True):
+                # Channels.
                 for ch in range(4):
                     self.channel_panels[ch] = ChannelPanel(
                         ch, CHANNEL_COLORS[ch], self._on_channel_changed)
-                    self.channel_panels[ch].create(width=228, height=CTRL_H)
-                    if ch < 3:
-                        dpg.add_spacer(width=2)
+                    self.channel_panels[ch].create(width=210, height=CTRL_H)
+                    dpg.add_spacer(width=2)
 
-                dpg.add_spacer(width=6)
+                dpg.add_spacer(width=4)
 
-                # Timebase (always visible next to channels).
+                # Horizontal + Trigger (always visible).
                 self.timebase_panel = TimebasePanel(self._on_timebase_changed)
-                self.timebase_panel.create(width=220, height=CTRL_H)
+                self.timebase_panel.create(width=200, height=CTRL_H)
                 dpg.add_spacer(width=2)
-
-                # Trigger (always visible).
                 self.trigger_panel = TriggerPanel()
-                self.trigger_panel.create(width=230, height=CTRL_H)
+                self.trigger_panel.create(width=210, height=CTRL_H)
 
-            dpg.add_spacer(height=1)
-
-            # =================== TABBED CONTROL PANELS ===================
+            # ========== FEATURE TABS (only when needed) ==========
             with dpg.tab_bar(tag="ctrl_tabs"):
                 with dpg.tab(label="Acquire"):
                     with dpg.group(horizontal=True):
                         self.acquire_panel = AcquirePanel()
-                        self.acquire_panel.create(width=250, height=CTRL_H)
-                        dpg.add_spacer(width=4)
+                        self.acquire_panel.create(width=220, height=CTRL_H)
+                        dpg.add_spacer(width=3)
                         self.math_panel = MathPanel(lambda: None)
-                        self.math_panel.create(width=250, height=CTRL_H)
-                        dpg.add_spacer(width=4)
+                        self.math_panel.create(width=230, height=CTRL_H)
+                        dpg.add_spacer(width=3)
                         self.filter_panel = FilterPanel()
-                        self.filter_panel.create(width=280, height=CTRL_H)
+                        self.filter_panel.create(width=250, height=CTRL_H)
 
                 with dpg.tab(label="Measure"):
                     with dpg.group(horizontal=True):
                         self.measurements_panel = MeasurementsPanel(CHANNEL_COLORS)
-                        self.measurements_panel.create(width=700, height=CTRL_H)
+                        self.measurements_panel.create(width=650, height=CTRL_H)
                         dpg.add_spacer(width=3)
                         self.spectral_panel = SpectralPanel(CHANNEL_COLORS)
-                        self.spectral_panel.create(width=350, height=CTRL_H)
+                        self.spectral_panel.create(width=320, height=CTRL_H)
 
                 with dpg.tab(label="Analyze"):
                     with dpg.group(horizontal=True):
                         self.reference_panel = ReferencePanel(self._get_waveform)
-                        self.reference_panel.create(width=200, height=CTRL_H)
+                        self.reference_panel.create(width=180, height=CTRL_H)
                         dpg.add_spacer(width=3)
                         self.mask_panel = MaskPanel(self._get_waveform)
-                        self.mask_panel.create(width=210, height=CTRL_H)
-                        dpg.add_spacer(width=3)
-                        self.recorder_panel = RecorderPanel()
-                        self.recorder_panel.create(width=240, height=CTRL_H)
+                        self.mask_panel.create(width=190, height=CTRL_H)
                         dpg.add_spacer(width=3)
                         self.search_panel = SearchPanel()
-                        self.search_panel.create(width=350, height=CTRL_H)
+                        self.search_panel.create(width=320, height=CTRL_H)
                         dpg.add_spacer(width=3)
-                        self.notebook_panel = NotebookPanel(self._get_waveform)
-                        self.notebook_panel.create(width=350, height=CTRL_H)
+                        self.recorder_panel = RecorderPanel()
+                        self.recorder_panel.create(width=220, height=CTRL_H)
 
                 with dpg.tab(label="Test"):
                     with dpg.group(horizontal=True):
                         self.test_panel = TestPanel(self._get_waveform)
-                        self.test_panel.create(width=350, height=CTRL_H)
+                        self.test_panel.create(width=320, height=CTRL_H)
                         dpg.add_spacer(width=3)
                         self.anomaly_panel = AnomalyPanel()
-                        self.anomaly_panel.create(width=300, height=CTRL_H)
+                        self.anomaly_panel.create(width=280, height=CTRL_H)
                         dpg.add_spacer(width=3)
                         self.library_panel = LibraryPanel(self.scope)
-                        self.library_panel.create(width=350, height=CTRL_H)
+                        self.library_panel.create(width=320, height=CTRL_H)
 
                 with dpg.tab(label="File"):
                     with dpg.group(horizontal=True):
                         self.export_panel = ExportPanel(self._get_waveform, self._load_waveform)
-                        self.export_panel.create(width=280, height=CTRL_H)
+                        self.export_panel.create(width=260, height=CTRL_H)
+                        dpg.add_spacer(width=3)
+                        self.notebook_panel = NotebookPanel(self._get_waveform)
+                        self.notebook_panel.create(width=360, height=CTRL_H)
 
-            # =================== STATUS BAR ===================
-            dpg.add_separator()
+            # ========== STATUS BAR (minimal) ==========
             with dpg.group(horizontal=True):
                 m = "DEMO" if self._is_demo else "HW"
-                c = (80, 255, 120) if self._is_demo else (255, 200, 80)
+                c = (60, 200, 100) if self._is_demo else (220, 180, 60)
                 dpg.add_text(f"[{m}]", tag="statusbar_mode", color=c)
-                dpg.add_text("|", color=(35,35,45))
-                dpg.add_text("Cap: 0", tag="statusbar_captures", color=(90,90,90))
-                dpg.add_text("|", color=(35,35,45))
-                dpg.add_text("FPS: --", tag="statusbar_fps", color=(90,90,90))
-                dpg.add_text("|", color=(35,35,45))
-                dpg.add_text("Dur: --", tag="statusbar_duration", color=(90,90,90))
-                dpg.add_text("|", color=(35,35,45))
-                dpg.add_text("[Space] Run/Stop  [S] Single  [A] Auto  [F] Fit  [P] Persist",
-                             color=(50,50,60))
+                dpg.add_text("|", color=(25,25,35))
+                dpg.add_text("Cap: 0", tag="statusbar_captures", color=(70,70,70))
+                dpg.add_text("|", color=(25,25,35))
+                dpg.add_text("FPS: --", tag="statusbar_fps", color=(70,70,70))
+                dpg.add_text("|", color=(25,25,35))
+                dpg.add_text("Dur: --", tag="statusbar_duration", color=(70,70,70))
+                dpg.add_spacer(width=20)
+                dpg.add_text("[Space] Run/Stop  [S] Single  [A] Auto",
+                             color=(40,40,50))
 
-    # Keyboard -------------------------------------------------------------------------------------
+    # ---- Keyboard ----
 
     def _setup_keyboard(self):
         with dpg.handler_registry():
@@ -312,24 +299,22 @@ class ScopeApp:
     def _on_key_space(self):
         if self.running: self._on_stop()
         else: self._on_run()
-    def _on_key_s(self):
-        self._on_single()
-    def _on_key_a(self):
-        self._on_auto_setup()
+    def _on_key_s(self): self._on_single()
+    def _on_key_a(self): self._on_auto_setup()
     def _on_key_f(self):
-        val = not self.waveform_plot.auto_fit
-        self.waveform_plot.set_auto_fit(val)
-        dpg.set_value("cb_autofit", val)
+        v = not self.waveform_plot.auto_fit
+        self.waveform_plot.set_auto_fit(v)
+        dpg.set_value("cb_autofit", v)
     def _on_key_p(self):
-        val = not self.waveform_plot.persistence
-        self.waveform_plot.set_persistence(val)
+        v = not self.waveform_plot.persistence
+        self.waveform_plot.set_persistence(v)
 
-    # Callbacks ------------------------------------------------------------------------------------
+    # ---- Callbacks ----
 
     def _on_run(self):
         self.running = True
         self.single_shot = False
-        dpg.set_value("status_text", "Running...")
+        dpg.set_value("status_text", "Running")
 
     def _on_stop(self):
         self.running = False
@@ -339,38 +324,26 @@ class ScopeApp:
     def _on_single(self):
         self.running = True
         self.single_shot = True
-        dpg.set_value("status_text", "Single shot...")
+        dpg.set_value("status_text", "Single")
 
     def _on_auto_setup(self):
-        """Multi-pass auto-setup.
-
-        1. Long slow capture to detect signal frequencies (uses raw ADC data).
-        2. Per-channel V/div selection based on signal amplitude.
-        3. Timebase set to show ~3 periods of the dominant signal.
-        4. Verification capture with optimized settings.
-        """
-        dpg.set_value("status_text", "Auto-setup...")
+        dpg.set_value("status_text", "Auto...")
         was_running = self.running
         self.running = False
         try:
             from scopetools.gui.channel_panel import VDIV_STEPS
             from scopetools.gui.timebase_panel import TIME_DIV_STEPS
 
-            # Determine which channels are enabled.
             active_chs = [ch for ch in range(4) if self.channel_panels[ch].enabled]
             if not active_chs:
                 active_chs = [0]
                 self.channel_panels[0].enabled = True
                 dpg.set_value("ch0_enable", True)
 
-            # --- Pass 1: Long slow capture for signal detection ---
-            # Use heavy downsampling for a wide time window.
-            # 10000 samples at ds=1000 -> effective 1MSa/s -> 10ms window.
             for ch in active_chs:
-                self.scope.configure_channel(ch, range_v=4.0)  # Moderate range.
+                self.scope.configure_channel(ch, range_v=4.0)
             probe_wf = self.scope.capture(active_chs, 10000, downsampling=1000)
 
-            # --- Per-channel analysis on RAW ADC data (0-255) ---
             best_freq = 0
             trig_ch = active_chs[0]
 
@@ -379,71 +352,45 @@ class ScopeApp:
                     continue
                 raw = probe_wf.raw_data[ch].astype(np.float64)
                 raw_pp = float(np.max(raw) - np.min(raw))
-
-                # Pick V/div so signal fills ~60-80% of the 8-division screen.
-                # raw_pp/256 is the fraction of full scale the signal uses.
-                # We want V/div such that: raw_pp/256 * (V/div*8) ≈ 0.7 * (V/div*8)
-                # Simpler: pick V/div where signal fills 50-80% of screen.
                 signal_fraction = raw_pp / 256.0
-                best_idx = 6  # Default: 500mV/div.
-                for idx, (label, vdiv) in enumerate(VDIV_STEPS):
-                    # Signal will fill: signal_fraction * 100% of screen at this V/div.
-                    # We want ~70% fill. So pick first V/div where fraction < 0.8.
-                    if signal_fraction < 0.85:
-                        best_idx = idx
-                        break
-                    # If signal is too big at this V/div, go to next (larger) one.
-                    # Actually, in demo mode all V/divs show the same raw data,
-                    # just scaled differently. Pick based on aesthetics.
 
-                # For demo: signal amp=0.8 -> raw_pp≈204 -> fraction≈0.80
-                # Just pick a V/div that gives nice voltage numbers.
-                # fraction ~0.8 → pick V/div=500mV (idx=6), display Vpp ≈ 0.8*4V = 3.2V.
-                if signal_fraction > 0.6:
-                    best_idx = 6  # 500mV/div → 4V range → signal fills ~80%.
-                elif signal_fraction > 0.3:
-                    best_idx = 5  # 200mV/div.
-                else:
-                    best_idx = 4  # 100mV/div.
+                if signal_fraction > 0.6:   best_idx = 6
+                elif signal_fraction > 0.3: best_idx = 5
+                else:                       best_idx = 4
 
                 self.channel_panels[ch]._vdiv_index = best_idx
                 dpg.set_value(f"ch{ch}_vdiv_display", f"{VDIV_STEPS[best_idx][0]}/div")
 
-                # Detect frequency using FFT (much more robust than zero-crossings).
                 freqs, mag_db = probe_wf.fft(ch)
-                # Skip only the DC bin (index 0), find strongest spectral peak.
                 peak_idx = 1 + np.argmax(mag_db[1:])
                 freq = float(freqs[peak_idx])
                 if freq > best_freq:
                     best_freq = freq
                     trig_ch = ch
 
-            # --- Set timebase to show ~3 periods ---
             if best_freq > 0:
-                target_timediv = (3.0 / best_freq) / 10.0
-                best_tb_idx = len(TIME_DIV_STEPS) - 1
+                target_td = (3.0 / best_freq) / 10.0
+                best_tb = len(TIME_DIV_STEPS) - 1
                 for idx, (label, td) in enumerate(TIME_DIV_STEPS):
-                    if td >= target_timediv:
-                        best_tb_idx = idx
+                    if td >= target_td:
+                        best_tb = idx
                         break
-                self.timebase_panel._step_index = best_tb_idx
+                self.timebase_panel._step_index = best_tb
             else:
-                self.timebase_panel._step_index = 15  # 200us/div fallback.
+                self.timebase_panel._step_index = 15
 
             self.timebase_panel._recompute()
             self.timebase_panel._update_display()
             self.n_samples = self.timebase_panel.n_samples
             self.downsampling = self.timebase_panel.downsampling
 
-            # --- Set trigger at midpoint of first channel ---
             self.trigger_panel.trigger.source = trig_ch
-            self.trigger_panel.trigger.level = 0.0  # Center.
+            self.trigger_panel.trigger.level = 0.0
             self.trigger_panel.trigger.mode = "auto"
             dpg.set_value("trig_level", 0.0)
             dpg.set_value("trig_source", f"CH{trig_ch + 1}")
             self.waveform_plot.set_trigger_level(0.0)
 
-            # --- Reconfigure and set axis ticks ---
             self._on_channel_changed()
             td = self.timebase_panel.time_div
             p0 = self.channel_panels[active_chs[0]]
@@ -455,77 +402,65 @@ class ScopeApp:
             self.current_waveform = verify_wf
             self._display_waveform(verify_wf)
 
-            # --- Status ---
-            ch_info = []
-            for ch in active_chs:
-                vl = VDIV_STEPS[self.channel_panels[ch]._vdiv_index][0]
-                ch_info.append(f"CH{ch+1}:{vl}")
+            ch_info = [f"CH{ch+1}:{VDIV_STEPS[self.channel_panels[ch]._vdiv_index][0]}"
+                       for ch in active_chs]
             freq_str = f"{best_freq/1e3:.1f}kHz" if best_freq >= 1e3 else f"{best_freq:.0f}Hz"
-            tb_label = self.timebase_panel.time_div_label
             dpg.set_value("status_text",
-                f"Auto: {' '.join(ch_info)}, {tb_label}/div, f~{freq_str}")
+                f"Auto: {' '.join(ch_info)}, {self.timebase_panel.time_div_label}/div, f~{freq_str}")
         except Exception as e:
             dpg.set_value("status_text", f"Auto failed: {e}")
         if was_running:
             self._on_run()
 
     def _on_default_setup(self):
-        """Reset to factory defaults."""
         from scopetools.core.presets import DEFAULT_SESSION, apply_state_to_gui
         apply_state_to_gui(self, DEFAULT_SESSION)
-        dpg.set_value("status_text", "Default setup restored")
+        dpg.set_value("status_text", "Default")
 
     def _on_save_preset(self):
         from scopetools.core.presets import get_state_from_gui, save_preset
         state = get_state_from_gui(self)
         name = f"preset_{int(time.time())}"
-        path = save_preset(name, state)
-        dpg.set_value("status_text", f"Preset saved: {name}")
+        save_preset(name, state)
+        dpg.set_value("status_text", f"Saved: {name}")
 
     def _on_load_preset(self):
         from scopetools.core.presets import list_presets, load_preset, apply_state_to_gui
         presets = list_presets()
         if not presets:
-            dpg.set_value("status_text", "No presets found")
+            dpg.set_value("status_text", "No presets")
             return
-        # Load the most recent preset.
-        name = presets[-1]
-        state = load_preset(name)
+        state = load_preset(presets[-1])
         apply_state_to_gui(self, state)
-        dpg.set_value("status_text", f"Preset loaded: {name}")
+        dpg.set_value("status_text", f"Loaded: {presets[-1]}")
 
     def _on_screenshot(self):
         self._screenshot_counter += 1
-        filename = f"scope_screenshot_{self._screenshot_counter:03d}.png"
+        fn = f"scope_{self._screenshot_counter:03d}.png"
         try:
-            dpg.output_frame_buffer(filename)
-            dpg.set_value("status_text", f"Screenshot: {filename}")
+            dpg.output_frame_buffer(fn)
+            dpg.set_value("status_text", f"Snap: {fn}")
         except Exception:
             try:
-                self._screenshot_matplotlib(filename)
-                dpg.set_value("status_text", f"Screenshot: {filename}")
+                self._screenshot_mpl(fn)
+                dpg.set_value("status_text", f"Snap: {fn}")
             except Exception as e:
-                dpg.set_value("status_text", f"Screenshot failed: {e}")
+                dpg.set_value("status_text", f"Snap failed: {e}")
 
-    def _screenshot_matplotlib(self, filename):
+    def _screenshot_mpl(self, fn):
         import matplotlib; matplotlib.use("Agg")
         import matplotlib.pyplot as plt
         wf = self.current_waveform
         if wf is None: return
         fig, ax = plt.subplots(figsize=(16,6), facecolor="black")
-        ax.set_facecolor("#080810")
-        ax.grid(True, color="#1a1a2a", linewidth=0.5)
-        ax.tick_params(colors="gray")
-        ax.spines[:].set_color("#333")
-        colors = {0:"#ffff00", 1:"#00ffff", 2:"#ff00ff", 3:"#00ff00"}
+        ax.set_facecolor("#080810"); ax.grid(True, color="#1a1a2a", linewidth=0.5)
+        ax.tick_params(colors="gray"); ax.spines[:].set_color("#333")
         for ch in wf.channel_list:
-            ax.plot(wf.time_axis*1e6, wf.voltage(ch), color=colors.get(ch,"white"),
-                    linewidth=1, label=f"CH{ch+1}")
-        ax.set_xlabel("Time (us)", color="gray")
-        ax.set_ylabel("Voltage (V)", color="gray")
-        ax.legend(facecolor="#111", edgecolor="#333", labelcolor="white")
-        fig.savefig(filename, dpi=150, bbox_inches="tight", facecolor="black")
-        plt.close(fig)
+            c = {0:"#ff0",1:"#0ff",2:"#f0f",3:"#0f0"}.get(ch,"#fff")
+            ax.plot(wf.time_axis*1e6, wf.voltage(ch), color=c, linewidth=1, label=f"CH{ch+1}")
+        ax.set_xlabel("Time (us)",color="gray"); ax.set_ylabel("V",color="gray")
+        ax.legend(facecolor="#111",edgecolor="#333",labelcolor="white")
+        fig.savefig(fn,dpi=150,bbox_inches="tight",facecolor="black"); plt.close(fig)
 
     def _on_channel_changed(self):
         self.active_channels = [ch for ch in range(4) if self.channel_panels[ch].enabled]
@@ -535,7 +470,6 @@ class ScopeApp:
             p = self.channel_panels[ch]
             info = self.scope.configure_channel(ch, range_v=p.range_v, coupling=p.coupling, bwl=p.bwl)
             info.offset_v = p.offset
-        # Set Y axis to match the first active channel's V/div.
         if self.active_channels:
             p = self.channel_panels[self.active_channels[0]]
             self.waveform_plot.set_axis_limits(y_range_v=p.range_v, v_div=p.v_div)
@@ -544,8 +478,7 @@ class ScopeApp:
         self.n_samples = n_samples
         self.downsampling = downsampling
         td = self.timebase_panel.time_div
-        total_us = td * 10 * 1e6
-        self.waveform_plot.set_axis_limits(x_max_us=total_us, time_div_s=td)
+        self.waveform_plot.set_axis_limits(x_max_us=td * 10 * 1e6, time_div_s=td)
 
     def _get_waveform(self):
         return self.current_waveform
@@ -556,14 +489,14 @@ class ScopeApp:
         self._display_waveform(waveform)
         dpg.set_value("status_text", f"Loaded: {waveform}")
 
-    # Info bar -------------------------------------------------------------------------------------
+    # ---- Info bar ----
 
     def _get_timebase_str(self):
-        dur = self.n_samples / (1e9 / max(self.downsampling, 1))
-        td = dur / 10.0
-        if td >= 1.0:     return f"{td:.1f}s/div"
-        if td >= 1e-3:    return f"{td*1e3:.1f}ms/div"
-        if td >= 1e-6:    return f"{td*1e6:.1f}us/div"
+        td = self.timebase_panel.time_div
+        dur = td * 10
+        if dur >= 1.0:    return f"{dur:.1f}s/div"
+        if dur >= 1e-3:   return f"{td*1e3:.1f}ms/div"
+        if dur >= 1e-6:   return f"{td*1e6:.1f}us/div"
         return f"{td*1e9:.1f}ns/div"
 
     def _get_trigger_str(self):
@@ -571,10 +504,10 @@ class ScopeApp:
         src = f"CH{t.source+1}"
         if t.mode == "auto":  return f"{src} Auto"
         if t.mode == "edge":  return f"{src} {t.slope.capitalize()} {t.level:.2f}V"
-        if t.mode == "pulse": return f"{src} Pulse {t.pulse_condition}{t.pulse_width*1e6:.1f}us"
+        if t.mode == "pulse": return f"{src} Pulse"
         return "---"
 
-    # Display --------------------------------------------------------------------------------------
+    # ---- Display ----
 
     def _display_waveform(self, waveform):
         math_data = self.math_panel.compute(waveform)
@@ -583,29 +516,30 @@ class ScopeApp:
         self.xy_plot.update(waveform)
         self.zoom_plot.update(waveform)
         self.histogram_plot.update(waveform)
-        self.spectrogram_plot.update(waveform)
-        self.eye_diagram.update(waveform)
         self.density_plot.update(waveform)
         self.meas_histogram.update(waveform)
+        self.spectrogram_plot.update(waveform)
+        self.eye_diagram.update(waveform)
         self.jitter_panel.update(waveform)
         self.trending_panel.update(waveform)
         self.measurements_panel.update(waveform)
         self.spectral_panel.update(waveform)
         self.anomaly_panel.update(waveform)
+
         self.waveform_plot.update_info_bar(
             self.channel_panels, self._get_timebase_str(), self._get_trigger_str())
         self.waveform_plot.set_trigger_level(self.trigger_panel.trigger.level)
+
         refs = self.reference_panel.get_visible_refs()
         self.waveform_plot.update_references(refs)
         upper, lower = self.mask_panel.get_mask_bounds(waveform)
         self.waveform_plot.update_mask(waveform, upper, lower)
         self.mask_panel.test(waveform)
 
-        # Wire search button.
         if hasattr(self, 'search_panel'):
             self.search_panel._on_search_cb = lambda: self.search_panel.search_waveform(waveform)
 
-    # Update Loop ----------------------------------------------------------------------------------
+    # ---- Update Loop ----
 
     def _update(self):
         if not self.running:
@@ -616,28 +550,22 @@ class ScopeApp:
             return
 
         try:
-            # Let active analysis tabs override capture settings.
             ds = self.downsampling
             ns = self.n_samples
-            # Check FFT span override.
             fft_ds, fft_ns = self.fft_plot.get_capture_override()
-            if fft_ds is not None:
-                ds = fft_ds
-            if fft_ns is not None:
-                ns = fft_ns
-            # Check Eye diagram override (needs fast rate for bit-level detail).
+            if fft_ds is not None: ds = fft_ds
+            if fft_ns is not None: ns = fft_ns
             eye_ds, eye_ns = self.eye_diagram.get_capture_override()
-            # Use the FASTER rate (smaller ds) of any active override.
             if eye_ds is not None and eye_ds < ds:
                 ds = eye_ds
                 ns = max(ns, eye_ns or 10000)
+
             waveform = self.scope.capture(self.active_channels, ns, ds)
 
             for ch in self.active_channels:
                 if ch in waveform.channels:
                     p = self.channel_panels[ch]
                     waveform.channels[ch].offset_v = p.offset
-                    # Apply probe attenuation to resolution.
                     waveform.channels[ch].resolution *= p.probe
 
             triggered = self.trigger_panel.apply(waveform)
@@ -648,12 +576,12 @@ class ScopeApp:
             self.recorder_panel.update(waveform)
             self.current_waveform = waveform
             self._capture_count += 1
+
             self._display_waveform(waveform)
 
             r = waveform.sample_rate / 1e6
-            dpg.set_value("status_text", f"Running | {r:.1f} MSa/s | {waveform.n_samples} pts")
+            dpg.set_value("status_text", f"{r:.1f} MSa/s | {waveform.n_samples} pts")
             dpg.set_value("statusbar_captures", f"Cap: {self._capture_count}")
-
             d = waveform.duration
             dpg.set_value("statusbar_duration",
                 f"Dur: {d*1e3:.2f}ms" if d >= 1e-3 else f"Dur: {d*1e6:.2f}us")
@@ -672,35 +600,31 @@ class ScopeApp:
 
         if self.single_shot:
             self.running = False
-            dpg.set_value("status_text", "Single shot complete")
+            dpg.set_value("status_text", "Single done")
 
-    # Session persistence --------------------------------------------------------------------------
+    # ---- Session ----
 
     def _save_session(self):
         try:
             from scopetools.core.presets import get_state_from_gui, save_session
             save_session(get_state_from_gui(self))
-        except Exception:
-            pass
+        except Exception: pass
 
     def _load_session(self):
         try:
             from scopetools.core.presets import load_session, apply_state_to_gui
             state = load_session()
-            if state:
-                apply_state_to_gui(self, state)
-        except Exception:
-            pass
+            if state: apply_state_to_gui(self, state)
+        except Exception: pass
 
-    # Main -----------------------------------------------------------------------------------------
+    # ---- Main ----
 
     def run(self):
         self.channel_panels = {}
 
         dpg.create_context()
         dpg.create_viewport(
-            title="360nosc0pe - Open-Source Oscilloscope",
-            width=1920, height=1080, resizable=True)
+            title="360nosc0pe", width=1920, height=1080, resizable=True)
 
         self._setup_theme()
         self._setup_gui()
@@ -710,19 +634,14 @@ class ScopeApp:
         dpg.show_viewport()
         dpg.set_primary_window("main_window", True)
 
-        # Restore last session.
         self._load_session()
         self._on_channel_changed()
-
-        # In demo mode, run auto-setup to get a good initial display.
         if self._is_demo:
             self._on_auto_setup()
-
         self._on_run()
 
-        # Welcome overlay on first launch.
+        # Welcome on first launch.
         from scopetools.core.presets import SESSION_FILE
-        import os
         if not os.path.exists(SESSION_FILE):
             from scopetools.gui.welcome import show_welcome
             show_welcome()
@@ -731,6 +650,5 @@ class ScopeApp:
             self._update()
             dpg.render_dearpygui_frame()
 
-        # Save session on exit.
         self._save_session()
         dpg.destroy_context()
