@@ -57,7 +57,7 @@ SHOWCASE_STEPS = [
      "setup_jitter", True),
 
     (4, "Bode", "Rich Harmonics (FFT Demo)",
-     "BODE PLOT: Transfer function CH1 (square) to CH2 (multi-tone)",
+     "BODE PLOT: Frequency response CH1 (square, rich harmonics) to CH2 (multi-tone)",
      "setup_2ch", False),
 
     (4, "Hist", "Noisy Signal",

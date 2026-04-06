@@ -66,7 +66,10 @@ def measure_spectral(voltage, sample_rate, n_harmonics=6, window="hanning"):
     dc_bins = max(1, int(n * 10 / sample_rate))  # Skip first ~10Hz.
     fund_idx = dc_bins + np.argmax(power[dc_bins:])
     fund_freq = freqs[fund_idx]
-    fund_power = power[fund_idx]
+    # Sum power around the fundamental peak (±3 bins) to capture window leakage.
+    fund_lo = max(0, fund_idx - 3)
+    fund_hi = min(len(power), fund_idx + 4)
+    fund_power = np.sum(power[fund_lo:fund_hi])
     fund_mag_db = 10 * np.log10(max(fund_power, 1e-30))
 
     if fund_power <= 0:
@@ -92,9 +95,19 @@ def measure_spectral(voltage, sample_rate, n_harmonics=6, window="hanning"):
     thd_pct = thd_ratio * 100
     thd_db = 20 * np.log10(max(thd_ratio, 1e-15))
 
-    # Noise power = total power - fundamental - harmonics - DC.
+    # Noise power: total minus fundamental and harmonics (including their window leakage).
+    # Exclude ±3 bins around each peak to avoid counting leakage as noise.
+    signal_bins = set(range(fund_lo, fund_hi))
+    for h in range(2, n_harmonics + 2):
+        h_freq = fund_freq * h
+        if h_freq >= sample_rate / 2:
+            break
+        h_idx = int(round(h_freq / (sample_rate / n)))
+        for b in range(max(0, h_idx - 3), min(len(power), h_idx + 4)):
+            signal_bins.add(b)
+    noise_power_sum = sum(power[i] for i in range(dc_bins, len(power)) if i not in signal_bins)
     total_power = np.sum(power[dc_bins:])
-    noise_power = max(total_power - fund_power - harmonic_power, 1e-30)
+    noise_power = max(noise_power_sum, 1e-30)
 
     # SNR.
     snr = 10 * np.log10(fund_power / noise_power)
