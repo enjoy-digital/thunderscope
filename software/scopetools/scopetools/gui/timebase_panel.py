@@ -8,24 +8,11 @@
 
 import dearpygui.dearpygui as dpg
 
+from scopetools.core.scope_tables import (
+    TIME_DIV_STEPS, N_TIME_DIVS as N_DIVS, BASE_SAMPLE_RATE,
+)
+
 # Timebase Panel -----------------------------------------------------------------------------------
-
-# Standard 1-2-5 time/div sequence (label with units, value in seconds).
-TIME_DIV_STEPS = [
-    ("1 ns",   1e-9),  ("2 ns",   2e-9),  ("5 ns",   5e-9),
-    ("10 ns",  10e-9), ("20 ns",  20e-9), ("50 ns",  50e-9),
-    ("100 ns", 100e-9),("200 ns", 200e-9),("500 ns", 500e-9),
-    ("1 us",   1e-6),  ("2 us",   2e-6),  ("5 us",   5e-6),
-    ("10 us",  10e-6), ("20 us",  20e-6), ("50 us",  50e-6),
-    ("100 us", 100e-6),("200 us", 200e-6),("500 us", 500e-6),
-    ("1 ms",   1e-3),  ("2 ms",   2e-3),  ("5 ms",   5e-3),
-    ("10 ms",  10e-3), ("20 ms",  20e-3), ("50 ms",  50e-3),
-    ("100 ms", 100e-3),("200 ms", 200e-3),("500 ms", 500e-3),
-    ("1 s",    1.0),
-]
-
-N_DIVS = 10
-BASE_SAMPLE_RATE = 1e9
 
 SAMPLE_PRESETS = [1000, 5000, 10000, 50000, 100000, 500000, 1000000]
 

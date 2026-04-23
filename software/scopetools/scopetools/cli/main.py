@@ -339,6 +339,23 @@ def cmd_scpi(args):
     server.close()
     bus.close()
 
+# -- autosetup -------------------------------------------------------------------------------------
+
+def cmd_autosetup(args):
+    """Probe the given channels and configure V/div + timebase + trigger."""
+    scope, bus = get_scope(args)
+    channels = parse_channels(args.channels)
+    result = scope.autosetup(channels=channels)
+    print(result.summary())
+    for ch in result.channels:
+        if ch in result.vdiv_v:
+            print(f"  CH{ch+1}: {result.vdiv_v[ch]} V/div")
+    print(f"  Timebase: {result.timebase_s*1e9:.1f} ns/div")
+    print(f"  Trigger:  CH{result.trigger_source+1} @ {result.trigger_level_v:.3f} V")
+    if result.dominant_freq_hz > 0:
+        print(f"  Dominant frequency: {result.dominant_freq_hz:.0f} Hz")
+    bus.close()
+
 # -- info ------------------------------------------------------------------------------------------
 
 def cmd_info(args):
@@ -455,6 +472,13 @@ def main():
     p_scpi.add_argument("--control-port",  default=5025,  type=int, help="Control port.")
     p_scpi.add_argument("--waveform-port", default=50101, type=int, help="Waveform port.")
     p_scpi.set_defaults(func=cmd_scpi)
+
+    # autosetup.
+    p_auto = subparsers.add_parser("autosetup", help="Auto-configure V/div, timebase, trigger")
+    add_common_args(p_auto)
+    p_auto.add_argument("--channels", default="0",
+        help="Channels to probe: 0, 01, 0123 (default: 0).")
+    p_auto.set_defaults(func=cmd_autosetup)
 
     # info.
     p_info = subparsers.add_parser("info", help="Show scope status")

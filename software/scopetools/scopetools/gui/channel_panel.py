@@ -8,18 +8,12 @@
 
 import dearpygui.dearpygui as dpg
 
+from scopetools.core.scope_tables import VDIV_STEPS, AFE_DIVS_PER_SCREEN
+
 # Channel Panel ------------------------------------------------------------------------------------
 
-# V/div steps in 1-2-5 sequence.
-VDIV_STEPS = [
-    ("5 mV",   0.005), ("10 mV",  0.010), ("20 mV",  0.020),
-    ("50 mV",  0.050), ("100 mV", 0.100), ("200 mV", 0.200), ("500 mV", 0.500),
-    ("1 V",    1.0),   ("2 V",    2.0),   ("5 V",    5.0),
-    ("10 V",  10.0),   ("20 V",  20.0),   ("50 V",  50.0),   ("100 V", 100.0),
-]
-
 RANGE_OPTIONS = [label for label, _ in VDIV_STEPS]
-RANGE_VALUES = {label: val * 8.0 for label, val in VDIV_STEPS}
+RANGE_VALUES = {label: val * AFE_DIVS_PER_SCREEN for label, val in VDIV_STEPS}
 
 PROBE_OPTIONS = ["1x", "10x", "100x"]
 PROBE_VALUES  = {"1x": 1.0, "10x": 10.0, "100x": 100.0}

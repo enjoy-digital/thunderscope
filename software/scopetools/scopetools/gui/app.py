@@ -397,8 +397,7 @@ class ScopeApp:
         was_running = self.running
         self.running = False
         try:
-            from scopetools.gui.channel_panel import VDIV_STEPS
-            from scopetools.gui.timebase_panel import TIME_DIV_STEPS
+            from scopetools.core.scope_tables import VDIV_STEPS
 
             active_chs = [ch for ch in range(4) if self.channel_panels[ch].enabled]
             if not active_chs:
@@ -406,56 +405,27 @@ class ScopeApp:
                 self.channel_panels[0].enabled = True
                 dpg.set_value("ch0_enable", True)
 
-            for ch in active_chs:
-                self.scope.configure_channel(ch, range_v=4.0)
-            probe_wf = self.scope.capture(active_chs, 10000, downsampling=1000)
+            # Core algorithm lives in ScopeDriver.autosetup(); we just apply
+            # the result to the GUI's widget state so the sliders/labels
+            # match what the hardware is actually doing.
+            result = self.scope.autosetup(channels=active_chs)
 
-            best_freq = 0
-            trig_ch = active_chs[0]
+            for ch, idx in result.vdiv_index.items():
+                self.channel_panels[ch]._vdiv_index = idx
+                dpg.set_value(f"ch{ch}_vdiv_display", f"{VDIV_STEPS[idx][0]}/div")
 
-            for ch in active_chs:
-                if ch not in probe_wf.raw_data:
-                    continue
-                raw = probe_wf.raw_data[ch].astype(np.float64)
-                raw_pp = float(np.max(raw) - np.min(raw))
-                signal_fraction = raw_pp / 256.0
-
-                if signal_fraction > 0.6:   best_idx = 6
-                elif signal_fraction > 0.3: best_idx = 5
-                else:                       best_idx = 4
-
-                self.channel_panels[ch]._vdiv_index = best_idx
-                dpg.set_value(f"ch{ch}_vdiv_display", f"{VDIV_STEPS[best_idx][0]}/div")
-
-                freqs, mag_db = probe_wf.fft(ch)
-                peak_idx = 1 + np.argmax(mag_db[1:])
-                freq = float(freqs[peak_idx])
-                if freq > best_freq:
-                    best_freq = freq
-                    trig_ch = ch
-
-            if best_freq > 0:
-                target_td = (3.0 / best_freq) / 10.0
-                best_tb = len(TIME_DIV_STEPS) - 1
-                for idx, (label, td) in enumerate(TIME_DIV_STEPS):
-                    if td >= target_td:
-                        best_tb = idx
-                        break
-                self.timebase_panel._step_index = best_tb
-            else:
-                self.timebase_panel._step_index = 15
-
+            self.timebase_panel._step_index = result.timebase_index
             self.timebase_panel._recompute()
             self.timebase_panel._update_display()
             self.n_samples = self.timebase_panel.n_samples
             self.downsampling = self.timebase_panel.downsampling
 
-            self.trigger_panel.trigger.source = trig_ch
-            self.trigger_panel.trigger.level = 0.0
+            self.trigger_panel.trigger.source = result.trigger_source
+            self.trigger_panel.trigger.level = result.trigger_level_v
             self.trigger_panel.trigger.mode = "auto"
-            dpg.set_value("trig_level", 0.0)
-            dpg.set_value("trig_source", f"CH{trig_ch + 1}")
-            self.waveform_plot.set_trigger_level(0.0)
+            dpg.set_value("trig_level", result.trigger_level_v)
+            dpg.set_value("trig_source", f"CH{result.trigger_source + 1}")
+            self.waveform_plot.set_trigger_level(result.trigger_level_v)
 
             self._on_channel_changed()
             td = self.timebase_panel.time_div
@@ -468,11 +438,7 @@ class ScopeApp:
             self.current_waveform = verify_wf
             self._display_waveform(verify_wf)
 
-            ch_info = [f"CH{ch+1}:{VDIV_STEPS[self.channel_panels[ch]._vdiv_index][0]}"
-                       for ch in active_chs]
-            freq_str = f"{best_freq/1e3:.1f}kHz" if best_freq >= 1e3 else f"{best_freq:.0f}Hz"
-            dpg.set_value("status_text",
-                f"Auto: {' '.join(ch_info)}, {self.timebase_panel.time_div_label}/div, f~{freq_str}")
+            dpg.set_value("status_text", result.summary())
         except Exception as e:
             dpg.set_value("status_text", f"Auto failed: {e}")
         if was_running:
@@ -554,14 +520,14 @@ class ScopeApp:
             ch = cmd["ch"]
             vdiv = cmd["vdiv"]
             if 0 <= ch <= 3:
-                from scopetools.gui.channel_panel import VDIV_STEPS
+                from scopetools.core.scope_tables import VDIV_STEPS
                 for idx, (label, val) in enumerate(VDIV_STEPS):
                     if abs(val - vdiv) / max(val, 1e-9) < 0.3:
                         self.channel_panels[ch]._vdiv_index = idx
                         self.channel_panels[ch]._update_vdiv()
                         break
         elif action == "timebase":
-            from scopetools.gui.timebase_panel import TIME_DIV_STEPS
+            from scopetools.core.scope_tables import TIME_DIV_STEPS
             td = cmd["time_div"]
             for idx, (label, val) in enumerate(TIME_DIV_STEPS):
                 if abs(val - td) / max(val, 1e-12) < 0.3:

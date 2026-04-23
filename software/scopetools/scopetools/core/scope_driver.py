@@ -247,6 +247,17 @@ class ScopeDriver:
         while True:
             yield self.capture(channels, n_samples, downsampling)
 
+    # Autosetup ------------------------------------------------------------------------------------
+
+    def autosetup(self, channels=None):
+        """Probe the given channels and pick sensible V/div + timebase + trigger.
+
+        See :mod:`scopetools.core.autosetup` for the algorithm. Returns an
+        ``AutosetupResult`` that both the GUI and CLI render for the user.
+        """
+        from scopetools.core.autosetup import run_autosetup
+        return run_autosetup(self, channels=channels)
+
     # LEDs -----------------------------------------------------------------------------------------
 
     def set_channel_leds(self, channels):
