@@ -93,6 +93,15 @@ class ScopeApp:
         self._is_demo = hasattr(scope_driver.bus, 'signal_gen')
         self._screenshot_counter = 0
         self._undo = UndoManager()
+        # Autosetup on real hardware takes several seconds (multiple
+        # configure_channel(center=True) sweeps) so we run it on a
+        # background thread, poll for the result on the main thread, and
+        # gate the capture loop while it's in flight to keep the UI
+        # responsive and the bus unshared.
+        self._autosetup_thread = None
+        self._autosetup_result = None
+        self._autosetup_error = None
+        self._autosetup_running = False
 
     # ---- Theme ----
 
@@ -393,61 +402,88 @@ class ScopeApp:
         dpg.set_value("status_text", "Single")
 
     def _on_auto_setup(self):
-        dpg.set_value("status_text", "Auto...")
-        was_running = self.running
+        # Kicks off scope.autosetup() on a background thread so the UI
+        # stays responsive during the multi-second offset-DAC sweeps and
+        # probe captures. The result is applied in _update() once the
+        # worker signals completion.
+        import threading
+        if self._autosetup_running:
+            return
+        active_chs = [ch for ch in range(4) if self.channel_panels[ch].enabled]
+        if not active_chs:
+            active_chs = [0]
+            self.channel_panels[0].enabled = True
+            dpg.set_value("ch0_enable", True)
+
+        self._autosetup_was_running = self.running
         self.running = False
-        try:
-            from scopetools.core.scope_tables import VDIV_STEPS
+        self._autosetup_result = None
+        self._autosetup_error = None
+        self._autosetup_running = True
+        self._autosetup_channels = active_chs
+        dpg.set_value("status_text", "Auto... (running in background)")
 
-            active_chs = [ch for ch in range(4) if self.channel_panels[ch].enabled]
-            if not active_chs:
-                active_chs = [0]
-                self.channel_panels[0].enabled = True
-                dpg.set_value("ch0_enable", True)
+        def worker(chs):
+            try:
+                self._autosetup_result = self.scope.autosetup(channels=chs)
+            except Exception as e:
+                self._autosetup_error = e
+            finally:
+                self._autosetup_running = False
 
-            # Core algorithm lives in ScopeDriver.autosetup(); we just apply
-            # the result to the GUI's widget state so the sliders/labels
-            # match what the hardware is actually doing.
-            result = self.scope.autosetup(channels=active_chs)
+        self._autosetup_thread = threading.Thread(
+            target=worker, args=(active_chs,), daemon=True)
+        self._autosetup_thread.start()
 
-            for ch, idx in result.vdiv_index.items():
-                self.channel_panels[ch]._vdiv_index = idx
-                dpg.set_value(f"ch{ch}_vdiv_display", f"{VDIV_STEPS[idx][0]}/div")
-            for ch, cpl in result.coupling.items():
-                self.channel_panels[ch].coupling = cpl
-                dpg.set_value(f"ch{ch}_coupling", cpl.upper())
-            for ch, b in result.bwl.items():
-                self.channel_panels[ch].bwl = b
-                dpg.set_value(f"ch{ch}_bwl", "Full BW" if b == "full" else "20 MHz")
+    def _apply_autosetup_result(self):
+        """Called from the main thread (via _update) once the worker is done."""
+        from scopetools.core.scope_tables import VDIV_STEPS
 
-            self.timebase_panel._step_index = result.timebase_index
-            self.timebase_panel._recompute()
-            self.timebase_panel._update_display()
-            self.n_samples = self.timebase_panel.n_samples
-            self.downsampling = self.timebase_panel.downsampling
+        if self._autosetup_error is not None:
+            dpg.set_value("status_text", f"Auto failed: {self._autosetup_error}")
+            self._autosetup_error = None
+            if self._autosetup_was_running:
+                self._on_run()
+            return
 
-            self.trigger_panel.trigger.source = result.trigger_source
-            self.trigger_panel.trigger.level = result.trigger_level_v
-            self.trigger_panel.trigger.mode = "auto"
-            dpg.set_value("trig_level", result.trigger_level_v)
-            dpg.set_value("trig_source", f"CH{result.trigger_source + 1}")
-            self.waveform_plot.set_trigger_level(result.trigger_level_v)
+        result = self._autosetup_result
+        self._autosetup_result = None
+        active_chs = getattr(self, "_autosetup_channels", [0])
 
-            self._on_channel_changed()
-            td = self.timebase_panel.time_div
-            p0 = self.channel_panels[active_chs[0]]
-            self.waveform_plot.set_axis_limits(
-                x_max_us=td * 10 * 1e6, y_range_v=p0.range_v,
-                time_div_s=td, v_div=p0.v_div)
+        for ch, idx in result.vdiv_index.items():
+            self.channel_panels[ch]._vdiv_index = idx
+            dpg.set_value(f"ch{ch}_vdiv_display", f"{VDIV_STEPS[idx][0]}/div")
+        for ch, cpl in result.coupling.items():
+            self.channel_panels[ch].coupling = cpl
+            dpg.set_value(f"ch{ch}_coupling", cpl.upper())
+        for ch, b in result.bwl.items():
+            self.channel_panels[ch].bwl = b
+            dpg.set_value(f"ch{ch}_bwl", "Full BW" if b == "full" else "20 MHz")
 
-            verify_wf = self.scope.capture(active_chs, self.n_samples, self.downsampling)
-            self.current_waveform = verify_wf
-            self._display_waveform(verify_wf)
+        self.timebase_panel._step_index = result.timebase_index
+        self.timebase_panel._recompute()
+        self.timebase_panel._update_display()
+        self.n_samples = self.timebase_panel.n_samples
+        self.downsampling = self.timebase_panel.downsampling
 
-            dpg.set_value("status_text", result.summary())
-        except Exception as e:
-            dpg.set_value("status_text", f"Auto failed: {e}")
-        if was_running:
+        self.trigger_panel.trigger.source = result.trigger_source
+        self.trigger_panel.trigger.level = result.trigger_level_v
+        self.trigger_panel.trigger.mode = "auto"
+        dpg.set_value("trig_level", result.trigger_level_v)
+        dpg.set_value("trig_source", f"CH{result.trigger_source + 1}")
+        self.waveform_plot.set_trigger_level(result.trigger_level_v)
+
+        td = self.timebase_panel.time_div
+        p0 = self.channel_panels[active_chs[0]]
+        self.waveform_plot.set_axis_limits(
+            x_max_us=td * 10 * 1e6, y_range_v=p0.range_v,
+            time_div_s=td, v_div=p0.v_div)
+
+        dpg.set_value("status_text", result.summary())
+        if self._autosetup_was_running:
+            self._on_run()
+        else:
+            # Default on startup: start capturing.
             self._on_run()
 
     def _on_default_setup(self):
@@ -655,6 +691,13 @@ class ScopeApp:
     # ---- Update Loop ----
 
     def _update(self):
+        # Harvest a completed background autosetup first.
+        if (not self._autosetup_running and
+                (self._autosetup_result is not None or self._autosetup_error is not None)):
+            self._apply_autosetup_result()
+        # Don't share the bus between the autosetup worker and capture loop.
+        if self._autosetup_running:
+            return
         if not self.running:
             playback = self.recorder_panel.update(None)
             if playback is not None:
@@ -757,11 +800,13 @@ class ScopeApp:
 
         self._load_session()
         self._on_channel_changed()
-        # Kick off autosetup on launch so the user sees a meaningful trace
-        # straight away — just as cheaply on real hardware as on the
-        # emulator now that the algorithm is multi-scale.
+        # Kick off autosetup asynchronously. It runs on a background
+        # thread; when done, _apply_autosetup_result() applies the
+        # values to the GUI state on the main thread and calls _on_run().
+        # Doing this synchronously would block the DPG event loop for
+        # several seconds on real hardware (center=True is ~1 s per
+        # channel), making the window show up as "Not Responding".
         self._on_auto_setup()
-        self._on_run()
 
         # Showcase or welcome.
         self._showcase = Showcase(self, dump=self._showcase_dump)
