@@ -413,6 +413,12 @@ class ScopeApp:
             for ch, idx in result.vdiv_index.items():
                 self.channel_panels[ch]._vdiv_index = idx
                 dpg.set_value(f"ch{ch}_vdiv_display", f"{VDIV_STEPS[idx][0]}/div")
+            for ch, cpl in result.coupling.items():
+                self.channel_panels[ch].coupling = cpl
+                dpg.set_value(f"ch{ch}_coupling", cpl.upper())
+            for ch, b in result.bwl.items():
+                self.channel_panels[ch].bwl = b
+                dpg.set_value(f"ch{ch}_bwl", "Full BW" if b == "full" else "20 MHz")
 
             self.timebase_panel._step_index = result.timebase_index
             self.timebase_panel._recompute()
@@ -751,8 +757,10 @@ class ScopeApp:
 
         self._load_session()
         self._on_channel_changed()
-        if self._is_demo:
-            self._on_auto_setup()
+        # Kick off autosetup on launch so the user sees a meaningful trace
+        # straight away — just as cheaply on real hardware as on the
+        # emulator now that the algorithm is multi-scale.
+        self._on_auto_setup()
         self._on_run()
 
         # Showcase or welcome.

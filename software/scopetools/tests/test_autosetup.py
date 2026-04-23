@@ -29,12 +29,19 @@ class AutosetupOnEmulator(unittest.TestCase):
         self.assertGreater(result.timebase_s, 1e-9)
         self.assertEqual(result.trigger_source, 0)
 
-    def test_multi_channel_picks_highest_freq_as_trigger(self):
+    def test_multi_channel_picks_strongest_as_trigger(self):
         result = self.scope.autosetup(channels=[0, 1])
         self.assertEqual(set(result.channels), {0, 1})
-        # CH1 is the 10 kHz tone — should win the trigger-source race since
-        # the current algorithm prefers the highest dominant frequency.
-        self.assertEqual(result.trigger_source, 1)
+        # CH0 (amp 0.6) is louder than CH1 (amp 0.3) — the trigger source
+        # should go to the channel with the strongest fundamental, since
+        # a louder signal is a more reliable trigger.
+        self.assertEqual(result.trigger_source, 0)
+
+    def test_coupling_and_bwl_are_reported(self):
+        result = self.scope.autosetup(channels=[0])
+        self.assertIn(0, result.coupling)
+        self.assertIn(result.coupling[0], {"dc", "ac"})
+        self.assertEqual(result.bwl[0], "full")
 
     def test_summary_is_well_formed(self):
         result = self.scope.autosetup(channels=[0])
