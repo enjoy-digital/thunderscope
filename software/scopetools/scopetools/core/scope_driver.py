@@ -70,6 +70,12 @@ class ScopeDriver:
             return self._init_locked()
 
     def _init_locked(self):
+        import time
+        from peripherals.had1511_adc import (
+            HAD1511_CORE_CONTROL_FRAME_RST,
+            HAD1511_CORE_CONTROL_DELAY_RST,
+        )
+
         print("Initializing scope...")
 
         # PLL.
@@ -82,6 +88,22 @@ class ScopeDriver:
 
         # Trigger.
         self.trigger.reset()
+
+        # ADC LVDS delay + frame reset. After a cold boot (scope power-
+        # cycle or bitstream reload) the ISERDES bitslip logic doesn't
+        # always converge to the right phase by itself: the gateware's
+        # auto-bitslip is on a 1 ms retry timer and can latch on a wrong
+        # but plausible frame byte. Without this reset, the first capture
+        # comes back rail-to-rail garbage regardless of AFE gain. Kicking
+        # the delay + frame reset and giving the bitslip logic 500 ms to
+        # settle fixes it reliably.
+        from scopetools.emulator.mock_bus import MockBus
+        if not isinstance(self.bus, MockBus):
+            print("- ADC LVDS sync...")
+            for adc in self.adcs.values():
+                adc.control.write(HAD1511_CORE_CONTROL_DELAY_RST)
+                adc.control.write(HAD1511_CORE_CONTROL_FRAME_RST)
+            time.sleep(0.5)
 
         # Measure the base ADC sample rate once, with a long window, so the
         # FFT axis of every subsequent capture lines up precisely. The count
