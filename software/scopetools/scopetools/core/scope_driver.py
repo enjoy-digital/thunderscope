@@ -86,14 +86,27 @@ class ScopeDriver:
         # Measure the base ADC sample rate once, with a long window, so the
         # FFT axis of every subsequent capture lines up precisely. The count
         # register is post-downsample, so we set downsampling=1 first.
+        # The counter reads 0 for a beat right after reset (ADC frame not
+        # yet running), so we retry a few times and fall back to the
+        # nominal 1 GSa/s if even that fails — captures will still be
+        # correct byte-for-byte, only the FFT axis scaling will be off.
         from scopetools.emulator.mock_bus import MockBus
         if not isinstance(self.bus, MockBus):
             for adc in self.adcs.values():
                 adc.downsampling.write(1)
-            # Median of two reads further cuts jitter.
-            r1 = self.adcs[0].get_samplerate(duration=1.0)
-            r2 = self.adcs[0].get_samplerate(duration=1.0)
-            self._base_sample_rate = (r1 + r2) / 2.0
+            rates = []
+            for _ in range(4):
+                r = self.adcs[0].get_samplerate(duration=1.0)
+                if r > 1e6:
+                    rates.append(r)
+                    if len(rates) >= 2:
+                        break
+            if rates:
+                self._base_sample_rate = sum(rates) / len(rates)
+            else:
+                self._base_sample_rate = 1e9  # nominal fallback
+                print("- WARNING: base-rate measurement returned 0, "
+                      "falling back to 1 GSa/s")
             print(f"- Base ADC rate: {self._base_sample_rate/1e6:.2f} MSa/s")
 
         self._initialized = True
@@ -192,7 +205,17 @@ class ScopeDriver:
             return self._capture_hardware(channels, n_samples, downsampling)
 
     def _capture_hardware(self, channels, n_samples, downsampling=1):
-        """Capture from real hardware via DMA + UDP upload."""
+        """Capture from real hardware via DMA + UDP upload.
+
+        Byte layout: the FPGA writes 8-byte words to DRAM per gateware
+        clock; in single-channel mode all 8 bytes are time-sequential
+        CH0 samples (verified against the ADC's ramp pattern and sine-fit
+        residuals). In dual-channel mode bytes 0-3 are CH0 and bytes 4-7
+        are CH1, each a 4-sample burst at half the aggregate rate.
+
+        Sample-rate reporting matches: single-channel → full ADC rate;
+        dual-channel → half per channel.
+        """
         # Group the requested channels by ADC so each ADC is configured for
         # the right number of streams (single-channel vs. dual-channel mode).
         channels_by_adc = {}
@@ -203,22 +226,23 @@ class ScopeDriver:
         for n_adc in channels_by_adc:
             self.adcs[n_adc].downsampling.write(downsampling)
 
-        # Sample-rate reporting: the ADC outputs the same byte-stream regardless
-        # of how many channels are multiplexed onto it; when two channels share
-        # one ADC, each channel sees half the aggregate sample rate.
+        # Sample-rate reporting: the HMCAD1511 counter increments by the
+        # number of active internal ADC slices per gateware clock. With
+        # single-channel interleaving all 4 slices feed CH0 so the byte
+        # rate equals the per-channel sample rate. With dual-channel
+        # interleaving, 2 slices per channel → byte rate = 2 × per-channel.
         max_ch_per_adc = max(len(v) for v in channels_by_adc.values())
         if self._base_sample_rate is not None:
-            sample_rate = self._base_sample_rate / max(downsampling, 1) / max_ch_per_adc
+            raw_rate = self._base_sample_rate / max(downsampling, 1)
         else:
             adc0 = next(iter(channels_by_adc))
-            sample_rate = self.adcs[adc0].get_samplerate() / max_ch_per_adc
+            raw_rate = self.adcs[adc0].get_samplerate()
+        sample_rate = raw_rate / max_ch_per_adc
 
-        # Start DMAs. The legacy driver requests twice the ideal number of
-        # bytes — see the "FIXME X2" note in test/test_adc.py — to give the
-        # DMA some slack; we read back `n_samples` bytes per logical
-        # channel and ignore the tail.
+        # DMA length scales with channel count — each channel needs its own
+        # n_samples bytes written to DRAM.
         for n_adc, chs in channels_by_adc.items():
-            dma_length = 2 * len(chs) * n_samples
+            dma_length = 2 * len(chs) * n_samples  # matches legacy "FIXME X2"
             self.dmas[n_adc].start(
                 base=self.DMA_BASES[n_adc],
                 length=dma_length,
@@ -229,10 +253,7 @@ class ScopeDriver:
         for n_adc in channels_by_adc:
             self.dmas[n_adc].wait()
 
-        # Upload data from DRAM. The legacy driver uploads 2× the nominal
-        # byte count — see "FIXME X2" in test/test_adc.py — and we do the
-        # same because truncating earlier yields garbled frequency content
-        # on real hardware (observed during bringup).
+        # Upload + de-interleave per ADC.
         upload = DMAUploadDriver(self.bus)
         raw_data = {}
         for n_adc, chs in channels_by_adc.items():
@@ -243,26 +264,23 @@ class ScopeDriver:
             )
             arr = np.asarray(adc_dump, dtype=np.uint8)
             if n_ch == 1:
-                # Single-channel mode: every byte is a sample of chs[0].
+                # Single-channel mode: all bytes are sequential CH0 samples.
                 raw_data[chs[0]] = arr[:n_samples]
             else:
-                # Dual-channel interleave: bytes are packed as
-                # [ch0, ch0, ch0, ch0, ch1, ch1, ch1, ch1, ...] in 8-byte blocks.
-                # Legacy test_adc.py truncates to min(n_ch,2) * n_samples before
-                # de-interleaving so ch_data ends up with n_samples/2 bytes per
-                # channel. We keep the full 2× block so each channel walks away
-                # with the requested n_samples.
-                arr = arr[: 2 * 2 * n_samples]
+                # Dual-channel mode: each 8-byte word carries a 4-sample
+                # burst for CH0 (bytes 0-3) and CH1 (bytes 4-7).
+                arr = arr[:2 * 2 * n_samples]
                 for m in range(2):
                     ch_idx = n_adc * 2 + m
                     if ch_idx not in channels:
                         continue
-                    ch_data = []
                     offset = 4 * m
+                    ch_data = []
                     while offset + 4 <= len(arr):
                         ch_data.extend(arr[offset:offset + 4])
                         offset += 8
-                    raw_data[ch_idx] = np.asarray(ch_data[:n_samples], dtype=np.uint8)
+                    raw_data[ch_idx] = np.asarray(
+                        ch_data[:n_samples], dtype=np.uint8)
 
         # Build channel info for any channels not yet configured.
         ch_infos = {}
