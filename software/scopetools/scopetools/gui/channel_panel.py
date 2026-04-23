@@ -20,11 +20,12 @@ PROBE_VALUES  = {"1x": 1.0, "10x": 10.0, "100x": 100.0}
 
 class ChannelPanel:
     """Per-channel control panel matching real scope layout."""
-    def __init__(self, ch, color, on_changed_callback, all_panels=None):
+    def __init__(self, ch, color, on_changed_callback, all_panels=None, scope=None):
         self.ch = ch
         self.color = color
         self.on_changed = on_changed_callback
         self.all_panels = all_panels  # Ref to dict of all 4 panels (for Solo).
+        self.scope = scope            # Ref to ScopeDriver, for Advanced RF panel.
         self.enabled = (ch == 0)
         self._vdiv_index = 6   # Default: 500 mV/div.
         self.coupling = "dc"
@@ -33,6 +34,7 @@ class ChannelPanel:
         self.probe = 1.0
         self._solo = False
         self._saved_states = None  # Saved enable states before solo.
+        self._rf_panel = None
 
     @property
     def v_div(self):
@@ -90,14 +92,20 @@ class ChannelPanel:
 
             dpg.add_spacer(height=2)
 
-            # Row 3: BWL + Offset.
+            # Row 3: BWL + Advanced RF + Pos label.
             with dpg.group(horizontal=True):
                 b = dpg.add_combo(
                     ["Full BW", "20 MHz"], default_value="Full BW", label="",
                     tag=f"ch{self.ch}_bwl", callback=self._on_bwl, width=65)
                 with dpg.tooltip(b):
                     dpg.add_text("Bandwidth limit")
-                dpg.add_spacer(width=5)
+                dpg.add_spacer(width=3)
+                rf = dpg.add_button(label="RF", callback=self._on_open_rf, width=26,
+                                    tag=f"ch{self.ch}_rf_btn")
+                with dpg.tooltip(rf):
+                    dpg.add_text("Advanced RF front-end overrides\n"
+                                 "(VGA code, ADC gain stage, raw frontend byte)")
+                dpg.add_spacer(width=3)
                 dpg.add_text("Pos:", color=(100, 100, 100))
 
             dpg.add_slider_float(
@@ -190,3 +198,11 @@ class ChannelPanel:
     def _on_offset(self, sender, value):
         self.offset = value
         self.on_changed()
+
+    def _on_open_rf(self):
+        if self.scope is None:
+            return
+        from scopetools.gui.advanced_rf_panel import AdvancedRFPanel
+        if self._rf_panel is None:
+            self._rf_panel = AdvancedRFPanel(self.scope, self.ch)
+        self._rf_panel.open()

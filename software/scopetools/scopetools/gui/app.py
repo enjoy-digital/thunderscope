@@ -223,11 +223,11 @@ class ScopeApp:
 
             # ========== INSTRUMENT CONTROLS (compact, one row) ==========
             with dpg.group(horizontal=True):
-                # Channels (pass all_panels ref for Solo feature).
+                # Channels (pass all_panels ref for Solo feature, scope for RF panel).
                 for ch in range(4):
                     self.channel_panels[ch] = ChannelPanel(
                         ch, CHANNEL_COLORS[ch], self._on_channel_changed,
-                        all_panels=self.channel_panels)
+                        all_panels=self.channel_panels, scope=self.scope)
                     self.channel_panels[ch].create(width=210, height=CTRL_H)
                     dpg.add_spacer(width=2)
 
