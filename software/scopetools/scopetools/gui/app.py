@@ -102,6 +102,11 @@ class ScopeApp:
         self._autosetup_result = None
         self._autosetup_error = None
         self._autosetup_running = False
+        # Per-channel record of the last-applied AFE config so we know
+        # whether a GUI change (coupling, range) needs an offset-DAC
+        # recenter. Changing coupling without recentering parks the ADC
+        # at the rails whenever the signal has any DC offset.
+        self._last_afe = {}
 
     # ---- Theme ----
 
@@ -459,6 +464,14 @@ class ScopeApp:
         for ch, b in result.bwl.items():
             self.channel_panels[ch].bwl = b
             dpg.set_value(f"ch{ch}_bwl", "Full BW" if b == "full" else "20 MHz")
+        # Autosetup already centered each channel it probed — record
+        # that state so a subsequent GUI coupling/range change correctly
+        # detects "this is different from what's loaded in hardware".
+        for ch in result.vdiv_v:
+            self._last_afe[ch] = {
+                "coupling": result.coupling.get(ch),
+                "range_v": result.vdiv_v[ch] * 8.0,
+            }
 
         self.timebase_panel._step_index = result.timebase_index
         self.timebase_panel._recompute()
@@ -601,9 +614,23 @@ class ScopeApp:
         try:
             for ch in self.active_channels:
                 p = self.channel_panels[ch]
+                # Re-center the offset DAC when coupling or range changed —
+                # otherwise the new AFE gain/baseline pair can park the ADC
+                # at the rails. BWL-only or offset-only changes don't
+                # need a center sweep.
+                last = self._last_afe.get(ch, {})
+                need_center = (
+                    last.get("coupling") != p.coupling
+                    or last.get("range_v") != p.range_v
+                )
+                if need_center:
+                    dpg.set_value("status_text", f"Reconfiguring CH{ch+1}...")
                 info = self.scope.configure_channel(
-                    ch, range_v=p.range_v, coupling=p.coupling, bwl=p.bwl)
+                    ch, range_v=p.range_v, coupling=p.coupling,
+                    bwl=p.bwl, center=need_center)
                 info.offset_v = p.offset
+                self._last_afe[ch] = {
+                    "coupling": p.coupling, "range_v": p.range_v}
         except Exception as e:
             dpg.set_value("status_text", f"configure failed: {e}")
             return
