@@ -218,8 +218,11 @@ def _load_or_capture(args, channels=None):
     else:
         scope, bus = get_scope(args)
         chs = channels or [args.channel]
+        # Always center the offset DAC on live decode captures — a stale
+        # offset from a previous session is the most common cause of a
+        # capture coming back clipped.
         for ch in chs:
-            scope.configure_channel(ch, range_v=args.range)
+            scope.configure_channel(ch, range_v=args.range, center=True)
         waveform = scope.capture(chs, args.samples, args.downsampling)
         bus.close()
         return waveform, None
@@ -389,7 +392,12 @@ def main():
     p_capture.add_argument("--range",        default=10.0,    type=float, help="Voltage range in V (default: 10.0).")
     p_capture.add_argument("--coupling",     default="dc",    help="Coupling: dc or ac (default: dc).")
     p_capture.add_argument("--bwl",          default="full",  help="Bandwidth: full or 20mhz (default: full).")
-    p_capture.add_argument("--center",       action="store_true", help="Auto-center with offset DAC.")
+    p_capture.add_argument("--center",       action=argparse.BooleanOptionalAction, default=True,
+        help="Auto-center with offset DAC before capture (default: True). Pass "
+             "--no-center to leave the offset DAC at its current value — only "
+             "useful when measuring a DC rail whose absolute value you care "
+             "about, since otherwise a stale offset from a previous capture "
+             "can park the ADC at the rails.")
     p_capture.add_argument("--output", "-o", default=None,    help="Export file (format from extension: .csv, .vcd, .sr, .npz, .wav).")
     p_capture.add_argument("--plot",         action="store_true", help="Plot captured data with matplotlib.")
     p_capture.add_argument("--fft",          action="store_true", help="Plot FFT spectrum with matplotlib.")
