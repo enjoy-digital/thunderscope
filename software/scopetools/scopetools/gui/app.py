@@ -593,10 +593,20 @@ class ScopeApp:
         self.active_channels = [ch for ch in range(4) if self.channel_panels[ch].enabled]
         if not self.active_channels:
             self.active_channels = [0]
-        for ch in self.active_channels:
-            p = self.channel_panels[ch]
-            info = self.scope.configure_channel(ch, range_v=p.range_v, coupling=p.coupling, bwl=p.bwl)
-            info.offset_v = p.offset
+        # Serialized by the ScopeDriver lock so a GUI click during an
+        # autosetup or capture waits instead of racing on the SPI bus.
+        # Still catch bus-level exceptions here so a transient bridge
+        # hiccup surfaces as a status message instead of terminating
+        # the GUI.
+        try:
+            for ch in self.active_channels:
+                p = self.channel_panels[ch]
+                info = self.scope.configure_channel(
+                    ch, range_v=p.range_v, coupling=p.coupling, bwl=p.bwl)
+                info.offset_v = p.offset
+        except Exception as e:
+            dpg.set_value("status_text", f"configure failed: {e}")
+            return
         if self.active_channels:
             p = self.channel_panels[self.active_channels[0]]
             self.waveform_plot.set_axis_limits(y_range_v=p.range_v, v_div=p.v_div)

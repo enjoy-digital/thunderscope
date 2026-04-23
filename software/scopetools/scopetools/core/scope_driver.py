@@ -37,7 +37,14 @@ class ScopeDriver:
     DMA_BASES = {0: 0x0000_0000, 1: 0x0400_0000}
 
     def __init__(self, bus):
+        import threading
         self.bus = bus
+        # Every high-level ScopeDriver entry point (configure_channel,
+        # capture, autosetup, get_statistics) acquires this lock so that
+        # the GUI's widget callbacks can't race the capture loop or an
+        # in-flight autosetup thread. Concurrent SPI writes or register
+        # reads corrupt the Etherbone stream and blow up the bridge.
+        self._lock = threading.RLock()
         self.spi = SPIDriver(bus)
         self.pll = ADF4360PLLDriver(bus, self.spi)
         self.adcs = {i: HAD1511ADCDriver(bus, self.spi, n=i) for i in range(2)}
@@ -59,6 +66,10 @@ class ScopeDriver:
 
     def init(self):
         """Full hardware initialization sequence."""
+        with self._lock:
+            return self._init_locked()
+
+    def _init_locked(self):
         print("Initializing scope...")
 
         # PLL.
@@ -103,6 +114,10 @@ class ScopeDriver:
         Returns:
             ChannelInfo for the configured channel.
         """
+        with self._lock:
+            return self._configure_channel_locked(ch, range_v, coupling, bwl, center)
+
+    def _configure_channel_locked(self, ch, range_v, coupling, bwl, center):
         assert 0 <= ch <= 3
 
         # ADC Init.
@@ -170,10 +185,11 @@ class ScopeDriver:
         Returns:
             Waveform object with captured data.
         """
-        from scopetools.emulator.mock_bus import MockBus
-        if isinstance(self.bus, MockBus):
-            return self._capture_emulated(channels, n_samples, downsampling)
-        return self._capture_hardware(channels, n_samples, downsampling)
+        with self._lock:
+            from scopetools.emulator.mock_bus import MockBus
+            if isinstance(self.bus, MockBus):
+                return self._capture_emulated(channels, n_samples, downsampling)
+            return self._capture_hardware(channels, n_samples, downsampling)
 
     def _capture_hardware(self, channels, n_samples, downsampling=1):
         """Capture from real hardware via DMA + UDP upload."""
@@ -298,9 +314,13 @@ class ScopeDriver:
 
         See :mod:`scopetools.core.autosetup` for the algorithm. Returns an
         ``AutosetupResult`` that both the GUI and CLI render for the user.
+
+        Note: the lock is re-entrant, so run_autosetup() calling back into
+        self.configure_channel()/self.capture() doesn't deadlock.
         """
-        from scopetools.core.autosetup import run_autosetup
-        return run_autosetup(self, channels=channels)
+        with self._lock:
+            from scopetools.core.autosetup import run_autosetup
+            return run_autosetup(self, channels=channels)
 
     # LEDs -----------------------------------------------------------------------------------------
 
@@ -317,15 +337,16 @@ class ScopeDriver:
 
     def get_statistics(self, ch):
         """Get ADC statistics for a channel."""
-        adc = self.adcs[ch // 2]
-        adc_min, adc_max = adc.get_range(n=ch % 2)
-        sample_rate = adc.get_samplerate()
-        return {
-            "min": adc_min,
-            "max": adc_max,
-            "dynamic": abs(adc_max - adc_min),
-            "sample_rate": sample_rate,
-        }
+        with self._lock:
+            adc = self.adcs[ch // 2]
+            adc_min, adc_max = adc.get_range(n=ch % 2)
+            sample_rate = adc.get_samplerate()
+            return {
+                "min": adc_min,
+                "max": adc_max,
+                "dynamic": abs(adc_max - adc_min),
+                "sample_rate": sample_rate,
+            }
 
 
 # Bus Creation -------------------------------------------------------------------------------------
