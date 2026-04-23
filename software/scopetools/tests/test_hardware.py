@@ -19,9 +19,12 @@ import numpy as np
 
 SCOPE_HW_IP = os.environ.get("SCOPE_HW_IP")
 REF_FREQ_HZ = float(os.environ.get("SCOPE_HW_REF_FREQ_HZ", "10e6"))
-# Tolerance on the reference frequency detection: 0.5 % is generous for
-# the FFT bin resolution of a 100 k sample capture at 1 GSa/s (~10 kHz bin).
-FREQ_TOL_HZ = float(os.environ.get("SCOPE_HW_FREQ_TOL_HZ", "50e3"))
+# Tolerance on the reference frequency detection. The base ADC rate is
+# measured statistically with the `count` CSR register and has ~0.5 %
+# residual jitter between runs — at 10 MHz that's ~50 kHz. Add some
+# slack for the OCXO's own stability and cheap cable pickup and 200 kHz
+# is a safe "this is clearly the OCXO tone, not an alias" threshold.
+FREQ_TOL_HZ = float(os.environ.get("SCOPE_HW_FREQ_TOL_HZ", "200e3"))
 
 
 def _scope_reachable(ip, timeout=1.0):

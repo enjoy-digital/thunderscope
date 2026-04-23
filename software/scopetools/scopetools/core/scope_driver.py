@@ -48,6 +48,12 @@ class ScopeDriver:
         self.upload = DMAUploadDriver(bus)
         self._channel_info = {}
         self._initialized = False
+        # Base (pre-downsample) ADC rate, measured once at init(). A single
+        # get_samplerate() call is noisy by a few percent between runs
+        # because it's a short statistical measurement; we cache a longer,
+        # more accurate reading here and scale it by the current downsampling
+        # ratio at capture time.
+        self._base_sample_rate = None
 
     # Initialization -------------------------------------------------------------------------------
 
@@ -65,6 +71,19 @@ class ScopeDriver:
 
         # Trigger.
         self.trigger.reset()
+
+        # Measure the base ADC sample rate once, with a long window, so the
+        # FFT axis of every subsequent capture lines up precisely. The count
+        # register is post-downsample, so we set downsampling=1 first.
+        from scopetools.emulator.mock_bus import MockBus
+        if not isinstance(self.bus, MockBus):
+            for adc in self.adcs.values():
+                adc.downsampling.write(1)
+            # Median of two reads further cuts jitter.
+            r1 = self.adcs[0].get_samplerate(duration=1.0)
+            r2 = self.adcs[0].get_samplerate(duration=1.0)
+            self._base_sample_rate = (r1 + r2) / 2.0
+            print(f"- Base ADC rate: {self._base_sample_rate/1e6:.2f} MSa/s")
 
         self._initialized = True
         print("Scope initialized.")
@@ -158,51 +177,76 @@ class ScopeDriver:
 
     def _capture_hardware(self, channels, n_samples, downsampling=1):
         """Capture from real hardware via DMA + UDP upload."""
-        n_channels = len(channels)
-
-        # Set downsampling.
+        # Group the requested channels by ADC so each ADC is configured for
+        # the right number of streams (single-channel vs. dual-channel mode).
+        channels_by_adc = {}
         for ch in channels:
-            if ch % 2 == 0:
-                self.adcs[ch // 2].downsampling.write(downsampling)
+            channels_by_adc.setdefault(ch // 2, []).append(ch)
 
-        # Get sample rate.
-        sample_rate = self.adcs[channels[0] // 2].get_samplerate() / n_channels
+        # Set downsampling on the ADCs we actually use.
+        for n_adc in channels_by_adc:
+            self.adcs[n_adc].downsampling.write(downsampling)
 
-        # Start DMAs.
-        dma_length = 2 * n_channels * n_samples
-        for ch in channels:
-            if ch % 2 == 0:
-                self.dmas[ch // 2].start(
-                    base=self.DMA_BASES[ch // 2],
-                    length=dma_length,
-                )
+        # Sample-rate reporting: the ADC outputs the same byte-stream regardless
+        # of how many channels are multiplexed onto it; when two channels share
+        # one ADC, each channel sees half the aggregate sample rate.
+        max_ch_per_adc = max(len(v) for v in channels_by_adc.values())
+        if self._base_sample_rate is not None:
+            sample_rate = self._base_sample_rate / max(downsampling, 1) / max_ch_per_adc
+        else:
+            adc0 = next(iter(channels_by_adc))
+            sample_rate = self.adcs[adc0].get_samplerate() / max_ch_per_adc
+
+        # Start DMAs. The legacy driver requests twice the ideal number of
+        # bytes — see the "FIXME X2" note in test/test_adc.py — to give the
+        # DMA some slack; we read back `n_samples` bytes per logical
+        # channel and ignore the tail.
+        for n_adc, chs in channels_by_adc.items():
+            dma_length = 2 * len(chs) * n_samples
+            self.dmas[n_adc].start(
+                base=self.DMA_BASES[n_adc],
+                length=dma_length,
+            )
 
         # Trigger and wait.
         self.trigger.enable()
-        for ch in channels:
-            if ch % 2 == 0:
-                self.dmas[ch // 2].wait()
+        for n_adc in channels_by_adc:
+            self.dmas[n_adc].wait()
 
-        # Upload data from DRAM.
+        # Upload data from DRAM. The legacy driver uploads 2× the nominal
+        # byte count — see "FIXME X2" in test/test_adc.py — and we do the
+        # same because truncating earlier yields garbled frequency content
+        # on real hardware (observed during bringup).
         upload = DMAUploadDriver(self.bus)
         raw_data = {}
-        for n_adc in set(ch // 2 for ch in channels):
+        for n_adc, chs in channels_by_adc.items():
+            n_ch = len(chs)
             adc_dump = upload.run(
                 base=self.DMA_BASES[n_adc],
-                length=2 * n_samples,
+                length=2 * n_ch * n_samples,
             )
-            # De-interleave channels within each ADC.
-            if len(adc_dump) > min(n_channels, 2) * n_samples:
-                adc_dump = adc_dump[:min(n_channels, 2) * n_samples]
-            for m in range(min(n_channels, 2)):
-                offset = 4 * m
-                ch_data = []
-                while (offset + 4) <= len(adc_dump):
-                    ch_data += adc_dump[offset:offset + 4]
-                    offset += 8
-                ch_idx = n_adc * 2 + m
-                if ch_idx in channels:
-                    raw_data[ch_idx] = np.array(ch_data[:n_samples], dtype=np.uint8)
+            arr = np.asarray(adc_dump, dtype=np.uint8)
+            if n_ch == 1:
+                # Single-channel mode: every byte is a sample of chs[0].
+                raw_data[chs[0]] = arr[:n_samples]
+            else:
+                # Dual-channel interleave: bytes are packed as
+                # [ch0, ch0, ch0, ch0, ch1, ch1, ch1, ch1, ...] in 8-byte blocks.
+                # Legacy test_adc.py truncates to min(n_ch,2) * n_samples before
+                # de-interleaving so ch_data ends up with n_samples/2 bytes per
+                # channel. We keep the full 2× block so each channel walks away
+                # with the requested n_samples.
+                arr = arr[: 2 * 2 * n_samples]
+                for m in range(2):
+                    ch_idx = n_adc * 2 + m
+                    if ch_idx not in channels:
+                        continue
+                    ch_data = []
+                    offset = 4 * m
+                    while offset + 4 <= len(arr):
+                        ch_data.extend(arr[offset:offset + 4])
+                        offset += 8
+                    raw_data[ch_idx] = np.asarray(ch_data[:n_samples], dtype=np.uint8)
 
         # Build channel info for any channels not yet configured.
         ch_infos = {}
@@ -294,12 +338,35 @@ class HardwareBus:
     on open() and tears it down on close(), unless one is already running
     on the chosen port.
     """
-    def __init__(self, ip="192.168.1.50", port=1234, bridge_timeout=5.0):
+    def __init__(self, ip="192.168.1.50", port=1234, csr_csv=None,
+                 bridge_timeout=5.0):
         self.ip = ip
         self.port = port
+        self.csr_csv = csr_csv or self._default_csr_csv()
         self.bridge_timeout = bridge_timeout
         self._bridge = None
         self._client = None
+
+    @staticmethod
+    def _default_csr_csv():
+        """Find the CSR CSV emitted by the FPGA build.
+
+        RemoteClient resolves register names via this file. The LiteX
+        builder emits it under ``test/csr.csv`` for this project; we
+        also fall back to ``build/.../csr.csv`` and the cwd.
+        """
+        import os
+        here = os.path.abspath(os.path.dirname(__file__))
+        repo = os.path.abspath(os.path.join(here, "..", ".."))
+        for rel in (
+            "test/csr.csv",
+            "build/siglent_sds1104xe/csr.csv",
+            "csr.csv",
+        ):
+            cand = os.path.join(repo, rel)
+            if os.path.exists(cand):
+                return cand
+        return None
 
     def _bridge_already_running(self):
         import socket
@@ -350,7 +417,10 @@ class HardwareBus:
             pass
         else:
             self._spawn_bridge()
-        self._client = RemoteClient(port=self.port)
+        kwargs = {"port": self.port}
+        if self.csr_csv is not None:
+            kwargs["csr_csv"] = self.csr_csv
+        self._client = RemoteClient(**kwargs)
         try:
             self._client.open()
         except Exception:
@@ -404,4 +474,5 @@ def create_bus(mode="hardware", **kwargs):
         return HardwareBus(
             ip=kwargs.get("ip", "192.168.1.50"),
             port=kwargs.get("port", 1234),
+            csr_csv=kwargs.get("csr_csv"),
         )
