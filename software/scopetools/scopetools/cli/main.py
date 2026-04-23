@@ -21,7 +21,7 @@ def get_scope(args):
     """Create and initialize a ScopeDriver from CLI args."""
     from scopetools.core.scope_driver import ScopeDriver, create_bus
     mode = "demo" if args.demo else "hardware"
-    kwargs = {"port": args.port}
+    kwargs = {"ip": args.ip, "port": args.port}
     # Pass signal configs for demo mode.
     if mode == "demo" and hasattr(args, "_signal_configs"):
         kwargs["signal_configs"] = args._signal_configs
@@ -297,7 +297,7 @@ def cmd_gui(args):
     from scopetools.core.scope_driver import ScopeDriver, create_bus
 
     mode = "demo" if args.demo else "hardware"
-    bus = create_bus(mode, port=args.port)
+    bus = create_bus(mode, ip=args.ip, port=args.port)
     bus.open()
     scope = ScopeDriver(bus)
     scope.init()
@@ -318,7 +318,7 @@ def cmd_scpi(args):
     from scopetools.core.scope_driver import ScopeDriver, create_bus
 
     mode = "demo" if args.demo else "hardware"
-    bus = create_bus(mode, port=args.port)
+    bus = create_bus(mode, ip=args.ip, port=args.port)
     bus.open()
     scope = ScopeDriver(bus)
     scope.init()

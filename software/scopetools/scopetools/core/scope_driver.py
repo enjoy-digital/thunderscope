@@ -275,6 +275,102 @@ class ScopeDriver:
 
 # Bus Creation -------------------------------------------------------------------------------------
 
+class HardwareBus:
+    """RemoteClient wrapper that manages a litex_server bridge subprocess.
+
+    Without this, users have to launch `litex_server --udp --udp-ip <scope>`
+    in a second terminal before every session. HardwareBus spawns the bridge
+    on open() and tears it down on close(), unless one is already running
+    on the chosen port.
+    """
+    def __init__(self, ip="192.168.1.50", port=1234, bridge_timeout=5.0):
+        self.ip = ip
+        self.port = port
+        self.bridge_timeout = bridge_timeout
+        self._bridge = None
+        self._client = None
+
+    def _bridge_already_running(self):
+        import socket
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.settimeout(0.2)
+            try:
+                s.connect(("127.0.0.1", self.port))
+                return True
+            except (ConnectionRefusedError, socket.timeout, OSError):
+                return False
+
+    def _spawn_bridge(self):
+        import shutil, subprocess, socket, time
+        exe = shutil.which("litex_server")
+        if exe is None:
+            raise RuntimeError(
+                "litex_server not found in PATH. Install LiteX "
+                "(https://github.com/enjoy-digital/litex) or start a bridge "
+                "manually and pass its port via --port."
+            )
+        self._bridge = subprocess.Popen(
+            [exe, "--udp", f"--udp-ip={self.ip}", f"--bind-port={self.port}"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        # Wait for the bridge's TCP port to come up.
+        deadline = time.monotonic() + self.bridge_timeout
+        while time.monotonic() < deadline:
+            if self._bridge.poll() is not None:
+                raise RuntimeError(
+                    f"litex_server exited with code {self._bridge.returncode} "
+                    f"while starting up (scope IP {self.ip})."
+                )
+            if self._bridge_already_running():
+                return
+            time.sleep(0.1)
+        raise RuntimeError(
+            f"litex_server did not bind port {self.port} within "
+            f"{self.bridge_timeout:.1f}s. Check that the scope at {self.ip} "
+            "is reachable (e.g. `ping {ip}`) and that the FPGA bitstream is loaded."
+        )
+
+    def open(self):
+        from litex import RemoteClient
+        if self._bridge_already_running():
+            # Someone (the user, or a previous run) already started a bridge.
+            # Reuse it rather than conflicting for the TCP port.
+            pass
+        else:
+            self._spawn_bridge()
+        self._client = RemoteClient(port=self.port)
+        try:
+            self._client.open()
+        except Exception:
+            self.close()
+            raise
+
+    def close(self):
+        if self._client is not None:
+            try:
+                self._client.close()
+            except Exception:
+                pass
+            self._client = None
+        if self._bridge is not None:
+            self._bridge.terminate()
+            try:
+                self._bridge.wait(timeout=2.0)
+            except Exception:
+                self._bridge.kill()
+            self._bridge = None
+
+    # Delegate everything else (regs, read, write, ...) to the RemoteClient.
+    def __getattr__(self, name):
+        client = self.__dict__.get("_client")
+        if client is None:
+            raise AttributeError(
+                f"HardwareBus.{name} accessed before open(). Call bus.open() first."
+            )
+        return getattr(client, name)
+
+
 def create_bus(mode="hardware", **kwargs):
     """Factory to create a bus connection.
 
@@ -289,8 +385,12 @@ def create_bus(mode="hardware", **kwargs):
     """
     if mode == "demo":
         from scopetools.emulator.mock_bus import MockBus
+        # MockBus takes no ip/port kwargs; strip them if a caller forwards them blindly.
+        kwargs.pop("ip", None)
+        kwargs.pop("port", None)
         return MockBus(**kwargs)
     else:
-        from litex import RemoteClient
-        port = kwargs.get("port", 1234)
-        return RemoteClient(port=port)
+        return HardwareBus(
+            ip=kwargs.get("ip", "192.168.1.50"),
+            port=kwargs.get("port", 1234),
+        )
