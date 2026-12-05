@@ -1,0 +1,26 @@
+build/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.vcd
+
+# Host software build products.
+*.o
+*.d
+*.a
+*.so
+*.ko
+*.mod
+*.mod.c
+*.cmd
+*.order
+*.symvers
+software/kernel/.tmp_versions/
+software/user/thunderscope_util
+software/user/thunderscope_record
+software/user/thunderscope_scpi
+software/user/thunderscope_scopehal_bridge
+software/user/litepcie_util
+software/user/litepcie_test
+software/user/tests/test_lib
+build_*/
