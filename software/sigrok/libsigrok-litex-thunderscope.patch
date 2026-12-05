@@ -1,0 +1,40 @@
+diff --git a/Makefile.am b/Makefile.am
+index 2e111e93..4860139f 100644
+--- a/Makefile.am
++++ b/Makefile.am
+@@ -441,6 +441,12 @@ src_libdrivers_la_SOURCES += \
+ 	src/hardware/lecroy-xstream/protocol.c \
+ 	src/hardware/lecroy-xstream/api.c
+ endif
++if HW_LITEX_THUNDERSCOPE
++src_libdrivers_la_SOURCES += \
++	src/hardware/litex-thunderscope/protocol.h \
++	src/hardware/litex-thunderscope/protocol.c \
++	src/hardware/litex-thunderscope/api.c
++endif
+ if HW_MANSON_HCS_3XXX
+ src_libdrivers_la_SOURCES += \
+ 	src/hardware/manson-hcs-3xxx/protocol.h \
+diff --git a/configure.ac b/configure.ac
+index 9c42cf3b..4c1f7434 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -125,6 +125,10 @@ SR_ARG_OPT_PKG([librevisa], [LIBREVISA], [NEED_VISA],
+ SR_ARG_OPT_PKG([libgpib], [LIBGPIB], [NEED_GPIB],
+ 	[libgpib])
+ 
++# Thunderscope-LiteX host library (litex-thunderscope driver).
++SR_ARG_OPT_PKG([libthunderscope], [LIBTHUNDERSCOPE], ,
++	[thunderscope])
++
+ SR_ARG_OPT_CHECK([libieee1284], [LIBIEEE1284],, [
+ 	sr_save_LIBS=$LIBS
+ 	LIBS="-lieee1284 $LIBS"
+@@ -290,6 +294,7 @@ SR_DRIVER([Korad KAxxxxP], [korad-kaxxxxp], [serial_comm])
+ SR_DRIVER([Lascar EL-USB], [lascar-el-usb], [libusb])
+ SR_DRIVER([LeCroy LogicStudio], [lecroy-logicstudio], [libusb])
+ SR_DRIVER([LeCroy X-Stream], [lecroy-xstream])
++SR_DRIVER([LiteX Thunderscope], [litex-thunderscope], [libthunderscope])
+ SR_DRIVER([Manson HCS-3xxx], [manson-hcs-3xxx], [serial_comm])
+ SR_DRIVER([Mastech MS6514], [mastech-ms6514], [serial_comm])
+ SR_DRIVER([maynuo-m97], [maynuo-m97])
