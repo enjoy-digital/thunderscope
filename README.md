@@ -14,58 +14,67 @@
 LiteX based FPGA gateware for Thunderscope.
 ===========================================
 
-This repo aims to provide a LiteX based gateware for Thunderscope hardware.
+LiteX gateware and host software that turn the Thunderscope board into a 4-channel, 1GS/s, 8-bit
+PCIe oscilloscope/digitizer usable from C tools, Python and existing software.
 
 <p align="center"><img src="https://user-images.githubusercontent.com/1450143/179495534-4c54973b-9203-4893-9eaa-d9177413e9bf.png" width="800"></p>
 
-This repo is for now a WIP.
+[> Features
+-----------
+- **Gateware**: HMCAD1511 capture in 1, 2 or 4 channel mode (1GS/s total), decimation by any ratio,
+  peak-detect and high-resolution modes, sample-exact hardware trigger (edges with hysteresis,
+  window) with pre-trigger, continuous 1GB/s streaming or limited captures over PCIe Gen2 x4, test
+  sources to check the whole path.
+- **libthunderscope** (C): channels in volts (range, offset, coupling, bandwidth), sample rates,
+  trigger modes (normal/auto/single), offset self-calibration; same API on the board and on a
+  **simulated device**.
+- **Tools**: `thunderscope_util` (info, self-check, bench, clock, levels, calibration...),
+  `thunderscope_record` (raw/CSV/WAV/SigMF), `thunderscope_scpi` (SCPI server).
+- **Integrations**: ngscopeclient (bridge), sigrok/PulseView (libsigrok driver), SoapySDR/GNU Radio
+  (module), Python (NumPy).
+
+Status and what is verified on hardware or only in simulation: [doc/PLAN.md](doc/PLAN.md).
+
+[> Layout
+---------
+- `thunderscope.py`, `thunderscope_platform.py`: LiteX target, board description/variants.
+- `gateware/`: CRG, frontend, ADC PHY, datapath (trigger, decimation), capture.
+- `software/kernel/`, `software/user/`: LitePCIe driver, libthunderscope and the tools.
+- `software/{python,scopehal,sigrok,soapysdr}/`: bindings and integrations.
+- `test/`: simulations and host software tests (pytest). `scripts/`: remote test loop.
+- `doc/`: [GATEWARE](doc/GATEWARE.md), [SOFTWARE](doc/SOFTWARE.md), [HARDWARE](doc/HARDWARE.md), [PLAN](doc/PLAN.md).
 
 [> Prerequisites
 ----------------
-- Python3, Vivado WebPACK
-- Either a Vivado-compatible JTAG cable (native or XVCD), or OpenOCD.
+- Python3, LiteX, Vivado (gateware); gcc/make and kernel headers (software).
+- A JTAG cable (OpenOCD FT232 configuration, openFPGALoader or a Vivado-compatible one) to load/flash the board.
 
-[> Installing LiteX
--------------------
 ```sh
 $ wget https://raw.githubusercontent.com/enjoy-digital/litex/master/litex_setup.py
 $ chmod +x litex_setup.py
 $ sudo ./litex_setup.py init install
 ```
 
-[> Build and Load the bitstream
---------------------------------
+[> Gateware
+-----------
 ```sh
-$ ./thunderscope --driver --build --load
+$ ./thunderscope.py --variant a50t --build --load     # Variants: beta (2022 board), a50t (Rev4 + XC7A50T module).
 ```
 
-[> Open LiteX server
---------------------
-Over JTAGBone (on local machine):
+[> Software
+-----------
 ```sh
-$ litex_server --jtag --jtag-config=openocd_xc7_ft232.cfg
+$ make -C software/kernel && sudo software/kernel/init.sh
+$ make -C software/user
+$ cd software/user
+$ ./thunderscope_util info
+$ ./thunderscope_util check
+$ ./thunderscope_record -c 1 -r 100M -n 100k -t rising --level 0.1 --pre 10k capture.csv
 ```
-Over PCIeBone (on local or remote machine):
-```sh
-$ sudo litex_server --pcie --pcie-bar=0x:00.0 (--host=192.168.1.X if on remote machine)
-```
+Without a board, add `-d sim` to any tool (or `export THUNDERSCOPE_DEVICE=sim`).
 
-[> Compile/Mount LitePCIe Driver
---------------------------------
+[> Tests
+--------
 ```sh
-$ cd software/kernel
-$ make
-$ sudo ./init.sh
-$ cd ../user
-$ make
-```
-
-[> Run test scripts
--------------------
-```sh
-$ cd test
-$ ./i2c_test --scan (--host=192.168.1.X if remotely)
-$ ./test_adc.py --channels=1 --mode=ramp --afe-coupling=DC --afe-attenuation=10X --pga-preamp=10 --pga-atten=10 --pga-bw=full --pga-offset=128
-$ ./test_glscopeclient.py
-$ glscopeclient --debug myscope:enjoy-digital:lan:127.0.0.1
+$ python3 -m pytest        # Gateware simulations, CSR map, C library/tools and Python on the simulated device.
 ```
