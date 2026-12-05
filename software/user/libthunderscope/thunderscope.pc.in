@@ -1,0 +1,10 @@
+prefix=@PREFIX@
+libdir=${prefix}/lib
+includedir=${prefix}/include
+
+Name: thunderscope
+Description: Thunderscope-LiteX host library
+Version: 0.1.0
+Libs: -L${libdir} -lthunderscope -lm
+Libs.private: -lpthread
+Cflags: -I${includedir}
