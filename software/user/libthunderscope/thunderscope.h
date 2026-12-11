@@ -155,9 +155,12 @@ int  ts_capture_read(struct ts_dev *dev, void *buf, size_t len, int timeout_ms);
 int  ts_capture_status(struct ts_dev *dev, struct ts_status *status);
 int  ts_capture_force(struct ts_dev *dev);
 int  ts_capture_stop(struct ts_dev *dev);
+int  ts_capture_abort(struct ts_dev *dev); /* From another thread: makes the ts_acquire() in progress return. */
 
 /* Single-shot helper: starts, reads `config->samples` frames to buf (samples * frame_bytes) and stops.
- * Returns the number of frames read; 0 when not triggered within timeout_ms (NORMAL mode). */
+ * Returns the number of frames read; 0 when not triggered within timeout_ms (NORMAL mode) or aborted.
+ * timeout_ms (and the AUTO timeout) count from the end of the pre-trigger part: a trigger cannot
+ * come before it is recorded. */
 int64_t ts_acquire(struct ts_dev *dev, const struct ts_config *config, void *buf, size_t len,
     struct ts_capture_info *info, struct ts_status *status, int timeout_ms);
 

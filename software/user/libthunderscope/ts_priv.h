@@ -87,6 +87,7 @@ struct ts_dev {
     struct ts_capture_info info;
     struct ts_hw_config    hw;
     bool                   positioned;   /* Trigger known: stream start computed. */
+    volatile int           abort;        /* ts_capture_abort(): ts_acquire() returns. */
     uint64_t               skip;         /* Bytes to drop at the start of the gateware stream. */
     uint64_t               remaining;    /* Bytes still to deliver (limited captures). */
     uint64_t               bytes_read;

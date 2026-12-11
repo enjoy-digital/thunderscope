@@ -148,6 +148,7 @@ def _load():
     lib.ts_capture_status.argtypes   = [v, p(_Status)]
     lib.ts_capture_force.argtypes    = [v]
     lib.ts_capture_stop.argtypes     = [v]
+    lib.ts_capture_abort.argtypes    = [v]
     lib.ts_acquire.argtypes          = [v, p(_Config), v, ctypes.c_size_t, p(_CaptureInfo), p(_Status), ctypes.c_int]
     lib.ts_acquire.restype           = ctypes.c_int64
     lib.ts_reg_read.argtypes         = [v, ctypes.c_uint32, p(ctypes.c_uint32)]
@@ -340,6 +341,10 @@ class Thunderscope:
         if n == 0:
             return None
         return self._waveform(buf.raw[:n*info.frame_bytes], info, status)
+
+    def abort(self):
+        """From another thread: makes the acquire() in progress return None."""
+        self._lib.ts_capture_abort(self._dev)
 
     def stream(self, samplerate=1e9, mode="sample", source="adc", chunk=1 << 20):
         """Continuous capture: generator of raw frames (int8 array of shape (frames, channels), or

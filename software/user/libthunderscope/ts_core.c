@@ -541,6 +541,14 @@ int ts_capture_get_info(struct ts_dev *dev, struct ts_capture_info *info)
 }
 
 /* Once triggered: locates the first frame to deliver in the stream of the gateware. */
+/* Time to record the pre-trigger part: no trigger before. */
+static int64_t pretrigger_ms(const struct ts_dev *dev)
+{
+    if (dev->config.trigger.mode == TS_TRIGGER_OFF || dev->info.samplerate <= 0)
+        return 0;
+    return (int64_t)ceil(dev->info.pretrigger * 1000.0 / dev->info.samplerate);
+}
+
 static void capture_position(struct ts_dev *dev, const struct ts_hw_status *st)
 {
     uint64_t fb        = dev->info.frame_bytes;
@@ -588,7 +596,7 @@ int ts_capture_read(struct ts_dev *dev, void *buf, size_t len, int timeout_ms)
                 int64_t now = ts_time_ms();
                 if (dev->config.trigger.mode == TS_TRIGGER_AUTO) {
                     int auto_ms = dev->config.trigger.auto_timeout_ms > 0 ? dev->config.trigger.auto_timeout_ms : 100;
-                    if (now - dev->start_ms >= auto_ms)
+                    if (now - dev->start_ms >= auto_ms + pretrigger_ms(dev))
                         dev->backend->force(dev);
                 }
                 if (now >= deadline)
@@ -669,6 +677,14 @@ int ts_capture_status(struct ts_dev *dev, struct ts_status *status)
     return TS_OK;
 }
 
+int ts_capture_abort(struct ts_dev *dev)
+{
+    if (!dev)
+        return TS_ERR_ARG;
+    dev->abort = 1;
+    return TS_OK;
+}
+
 int ts_capture_force(struct ts_dev *dev)
 {
     if (!dev)
@@ -698,6 +714,7 @@ int64_t ts_acquire(struct ts_dev *dev, const struct ts_config *config, void *buf
 
     if (!dev || !config || !buf || config->samples == 0)
         return TS_ERR_ARG;
+    dev->abort = 0;
     ret = ts_capture_start(dev, config);
     if (ret < 0)
         return ret;
@@ -708,8 +725,13 @@ int64_t ts_acquire(struct ts_dev *dev, const struct ts_config *config, void *buf
     }
     if (info)
         *info = dev->info;
-    deadline = ts_time_ms() + timeout_ms;
+    deadline = ts_time_ms() + timeout_ms + pretrigger_ms(dev);
     while (done < total) {
+        if (dev->abort) {
+            dev->abort = 0;
+            done = 0;
+            break;
+        }
         ret = ts_capture_read(dev, out + done, total - done, 50);
         if (ret == TS_ERR_EOF)
             break;
