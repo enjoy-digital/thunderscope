@@ -33,6 +33,9 @@ LSB (sign opposite to the 2022 board model).
 grounded, ~4 minutes); without it the offsets are nominal and the highest gains are saturated. The gain
 itself is nominal: an absolute gain calibration needs a reference voltage.
 
+After a relay change (attenuator, coupling) the library waits 150ms before a capture: an input
+overloaded on the previous path takes up to 80ms to settle.
+
 ## LVDS alignment
 
 `ts_open`/each ADC mode change aligns the 8 lanes with the ADC test patterns (`thunderscope_util
@@ -48,8 +51,9 @@ adc_align` shows it):
 
 - `beta` (2022 board): nothing of this gateware was run on it; channel -> ADC input mapping,
   polarity and offset DAC sign of its profile (`boards[]` in `ts_pcie.c`) come from the schematic.
-- `a50t`: frontend gain model (nominal, the one of the 2022 board), 50 Ohm termination (driven low:
-  not in the API yet), 2 and 4 channel modes with a signal, channel mapping with a signal.
+- `a50t`: frontend gain model (nominal, the one of the 2022 board; the measured amplitude also
+  depends on the ADC mode: -16% with 1 channel and -10% with 2, relative to 4 channels), 50 Ohm
+  termination (driven low: not in the API yet).
 - Flash update over PCIe is not implemented: on `beta` the CRG drives the STARTUPE2 `USRCCLKO` pin with the
   configuration clock, which conflicts with the usual SPI-over-STARTUPE2 flash core. Flash with
   `./thunderscope.py --flash` (Vivado/JTAG).

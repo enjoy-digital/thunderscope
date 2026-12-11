@@ -40,6 +40,7 @@
 #define PHY_DELAY_RST       (1 << CSR_ADC_PHY_CONTROL_DELAY_RST_OFFSET)
 #define PHY_DELAY_INC       (1 << CSR_ADC_PHY_CONTROL_DELAY_INC_OFFSET)
 #define PHY_STAT_RST        (1 << CSR_ADC_PHY_CONTROL_STAT_RST_OFFSET)
+#define FRONTEND_SETTLE_MS 150 /* After a relay change, before a capture. */
 #define PHY_BITSLIP         (1 << CSR_ADC_PHY_CONTROL_BITSLIP_OFFSET)
 
 #define CAPTURE_START       (1 << CSR_ADC_CAPTURE_CONTROL_START_OFFSET)
@@ -109,6 +110,7 @@ struct pcie_priv {
     /* Shadow of the hardware settings (only written on change). */
     bool     valid;
     uint32_t frontend_control;
+    int64_t  settle_ms;     /* Time (ts_time_ms) the frontend is settled after a relay change. */
     int      pga[TS_CHANNELS];
     int      dac[TS_CHANNELS];
     int      dpot[TS_CHANNELS];
@@ -470,8 +472,13 @@ static int pcie_apply_channels(struct ts_dev *dev)
         if ((dev->chan_info[ch].attenuation == 1) == (p->board->attenuation_on_is_1x != 0))
             control |= 1 << (CSR_FRONTEND_CONTROL_ATTENUATION_OFFSET + ch);
     }
-    if (!p->valid || control != p->frontend_control)
+    if (!p->valid || control != p->frontend_control) {
         wr(p, CSR_FRONTEND_CONTROL_ADDR, control);
+        /* Relays (attenuator, coupling): the input needs time to settle, mostly when the previous
+         * path was overloaded by the signal (seen on the board: 4.8Vpp on the 1X path, then 80ms
+         * to recover on the 50X path with an AC-coupled source). */
+        p->settle_ms = ts_time_ms() + FRONTEND_SETTLE_MS;
+    }
     p->frontend_control = control;
 
     for (ch = 0; ch < TS_CHANNELS && ret == TS_OK; ch++) {
@@ -529,6 +536,13 @@ static int pcie_start(struct ts_dev *dev)
 {
     struct pcie_priv *p = dev->priv;
     uint32_t limit = dev->hw.limit_words;
+
+    /* Frontend settled after the last relay change. */
+    if (dev->hw.source == TS_SOURCE_ADC) {
+        int64_t wait_ms = p->settle_ms - ts_time_ms();
+        if (wait_ms > 0 && wait_ms <= FRONTEND_SETTLE_MS)
+            usleep(1000 * wait_ms);
+    }
 
     /* ADC lanes (a failed alignment is retried here). */
     if (dev->hw.source == TS_SOURCE_ADC && !p->aligned && !getenv("THUNDERSCOPE_NO_ALIGN")) {

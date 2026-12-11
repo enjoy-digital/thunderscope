@@ -10,14 +10,14 @@ against reference models, host software against the simulated device (`-d sim`).
 | # | Phase                 | Status | Notes |
 |---|-----------------------|--------|-------|
 | 0 | Restructure, LiteX update | Done, built | `gateware/`, `software/`, platform variants. |
-| 1 | ADC datapath          | Simulated, built, board (no signal) | Per-lane IDELAY + bitslip aligned by software with the ADC patterns, 1/2/4 channel modes, fixed stream format, test sources, range statistics. |
+| 1 | ADC datapath          | Simulated, built, board | Per-lane IDELAY + bitslip aligned by software with the ADC patterns, 1/2/4 channel modes, fixed stream format, test sources, range statistics. |
 | 2 | Capture core          | Simulated, built, board | Decimation by N (sample/peak/high-res), limit, continuous, overflow. |
-| 3 | Hardware trigger      | Simulated, built, board (on noise) | Edges with hysteresis, window; pre-trigger; auto/normal/single/force in the library. |
+| 3 | Hardware trigger      | Simulated, built, board | Edges with hysteresis, window; pre-trigger; auto/normal/single/force in the library. |
 | 4 | Clocking / rates      | Partial | Fixed 1GHz PLL configuration (LMK61E2/ZL30260) + decimation; `clock`/`freq` measurements. No other ADC clock rates. |
 | 5 | C host stack          | Simulated, board (tools) | libthunderscope (pcie + sim), `thunderscope_util`, `thunderscope_record`. |
 | 6 | Calibration           | Partial, board | Offset DAC zero/gain per range, stored in a file per board. No gain calibration, not stored in Flash. |
-| 7 | ngscopeclient         | Simulated | `thunderscope_scopehal_bridge`, protocol of the upstream scopehal `thunderscope` driver (no custom driver). Not run against the ngscopeclient GUI. |
-| 8 | sigrok / PulseView    | Simulated | libsigrok 0.5.2 driver `litex-thunderscope`, tested with sigrok-cli; PulseView only opened headless. |
+| 7 | ngscopeclient         | Simulated, board (protocol) | `thunderscope_scopehal_bridge`, protocol of the upstream scopehal `thunderscope` driver (no custom driver). Not run against the ngscopeclient GUI. |
+| 8 | sigrok / PulseView    | Simulated, board | libsigrok 0.5.2 driver `litex-thunderscope`, tested with sigrok-cli; PulseView only opened headless. |
 | 9 | SoapySDR / GNU Radio  | Simulated, board (SoapySDRUtil) | Module `thunderscope`, tested with SoapySDRUtil, Python and headless GNU Radio flowgraphs. |
 | 10| SCPI server, Python   | Simulated, board | `thunderscope_scpi`, `software/python/thunderscope`. |
 | 11| Update / release      | Not done | Flash over PCIe blocked by the STARTUPE2 use in the CRG (see HARDWARE.md); no release script. |
@@ -42,7 +42,7 @@ against reference models, host software against the simulated device (`-d sim`).
 ## Hardware validation
 
 Board on the test machine: Rev4 baseboard + XC7A50T module (`a50t`), PCIe Gen2 x4. Done on
-2026-12-05, with nothing but noise on the inputs (the 10MHz reference gave no signal: see below):
+2026-12-05 with nothing but noise on the inputs:
 
 - `info` (identifier, DNA, temperature, supplies, PLL configured), `clock`: 999.998 to 1000.18MS/s between runs (measured against the 25MHz oscillator).
 - `check`: ramp/counter sources bit-exact in 1/2/4 channel modes at all the tested decimations;
@@ -66,13 +66,32 @@ Found and fixed on the board:
 - Offset model per range; 1X path preferred over the attenuator for a range both can do.
 - Bit-banged I2C slowed down to ~100kHz (the trim potentiometer missed acknowledges).
 
+With a signal (2026-12-11: 10MHz OCXO sine on CH1, the other inputs open, 50X path):
+
+- Frequency: 10.000062MHz (ADC clock from the 25MHz oscillator 6ppm low). No trace of the signal
+  on the 3 other channels in 2 and 4 channel modes (channel mapping).
+- Amplitude: the same within 0.3% on the 6 to 45Vpp ranges; `--offset 1` moves the mean by -0.998V;
+  AC coupling and the bandwidth filters work (20MHz: -0.9dB at 10MHz).
+- Triggers (rising/falling, levels, pre-trigger, 1GS/s, decimated, 4 channels): the sample at the
+  reported position is the first one across the level.
+- **The amplitude depends on the number of ADC channels**: 3.86Vpp with 1 channel, 4.16Vpp with 2,
+  4.60Vpp with 4 (the ADC loads the PGA output more when its branches are interleaved on one
+  input). Not corrected: needs a gain factor per mode, and a known amplitude to tell which is right.
+- sigrok: `sigrok-cli` of `software/sigrok/build.sh` built on the test machine: scan, captures in
+  1/2/4 channel modes, triggers (position, frames), continuous; a live acquisition in the packaged
+  PulseView with this libsigrok.
+- ngscopeclient bridge, with the Python transcription of the upstream driver: triggered waveforms
+  in 1/2/4 channel modes, decimated, "12 bit", single, normal/auto (400 to 600 waveforms/s).
+- Found and fixed: a capture started right after a relay change was shifted (up to 100 LSB, 80ms
+  to settle: the 4.8Vpp signal overloads the default 1X path before the range is set). The library
+  now waits 150ms after a relay change before a capture.
+
 Not done on the board:
 
-- **A real signal.** No 10MHz was seen on any input, at any range: only board spurs (2.075MHz,
-  ~0.1mV) and, on CH4, FM-band pickup, so a cable is probably on CH4 with its source off. To do
-  with a signal: `thunderscope_util -r 2 freq` (ADC clock accuracy, channel mapping), amplitude
-  against the nominal gain model, AC coupling, bandwidth filters, attenuator, trigger position.
-- ngscopeclient GUI, sigrok-cli/PulseView on the board (no libsigrok build on the test machine).
+- 1X path with a signal (the 10MHz reference is above its 1.14Vpp maximum), absolute gain, the
+  filters above 10MHz.
+- The ngscopeclient GUI itself (no build of it here: it needs a Vulkan SDK newer than the one of
+  the development machine).
 - The `beta` (2022) board.
 
 Items expected to need corrections are listed in [HARDWARE.md](HARDWARE.md).
