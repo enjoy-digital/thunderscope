@@ -1,13 +1,51 @@
 #!/usr/bin/env python3
 
-# Tests of the scope devices: the same checks on the emulator and on the simulated device of
-# libthunderscope (skipped when the library is not built).
+# Tests of the scope devices: the same checks on the emulator, on the simulated device of
+# libthunderscope and on this one through the bridge (skipped when the library/bridge is not built).
+
+import os
+import socket
+import subprocess
+import time
 
 import numpy as np
 import pytest
 
 from scopetools.core.device import open_device, TriggerConfig, EmulatorDevice, software_trigger
 from scopetools.core.waveform import Waveform
+
+
+BRIDGE = os.path.join(os.path.dirname(__file__), "..", "..", "user", "thunderscope_scopehal_bridge")
+
+
+def _free_ports():
+    socks = [socket.socket() for _ in range(2)]
+    for sock in socks:
+        sock.bind(("127.0.0.1", 0))
+    ports = [sock.getsockname()[1] for sock in socks]
+    for sock in socks:
+        sock.close()
+    return ports
+
+
+@pytest.fixture(scope="module")
+def bridge():
+    """thunderscope_scopehal_bridge on the simulated device, for the "remote" device."""
+    if not os.path.exists(BRIDGE):
+        pytest.skip("thunderscope_scopehal_bridge not built")
+    port, data_port = _free_ports()
+    process = subprocess.Popen([BRIDGE, "-d", "sim", "-p", str(port), "-D", str(data_port), "-w", "0"],
+        stderr=subprocess.DEVNULL)
+    for _ in range(50):
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=1).close()
+            break
+        except OSError:
+            time.sleep(0.1)
+    time.sleep(0.1)
+    yield f"remote:127.0.0.1:{port}:{data_port}"
+    process.terminate()
+    process.wait(5)
 
 
 def _open(name):
@@ -22,9 +60,12 @@ def _open(name):
     })
 
 
-@pytest.fixture(params=["demo", "sim"])
+@pytest.fixture(params=["demo", "sim", "remote"])
 def scope(request):
-    s = _open(request.param)
+    if request.param == "remote":
+        s = open_device(request.getfixturevalue("bridge"))
+    else:
+        s = _open(request.param)
     yield s
     s.close()
 
@@ -124,6 +165,11 @@ class TestCapture:
             else:
                 assert v[k - 1] > level - tol and v[k] < level + tol
         assert w.trigger_time == pytest.approx(k/w.sample_rate, abs=1/w.sample_rate)
+
+    def test_trigger_short_capture(self, scope):
+        scope.configure_channel(0, range_v=1.0)
+        w = scope.capture([0], 400, samplerate=1e9, trigger=TriggerConfig(source=0, level=0.0, mode="normal"))
+        assert w.n_samples == 400 and abs(w.trigger_index - 200) <= 1
 
     def test_normal_without_trigger(self, scope):
         scope.configure_channel(0, range_v=2.0)

@@ -617,7 +617,7 @@ enum {
     C_TRIG_SOU, Q_TRIG_SOU, C_TRIG_TYPE, Q_TRIG_TYPE, C_TRIG_DEL, Q_TRIG_DEL, C_TRIG_HOLD, Q_TRIG_HOLD,
     C_TRIG_INTER, Q_TRIG_INTER, C_TRIG_LEV, Q_TRIG_LEV, C_TRIG_DIR, Q_TRIG_DIR, C_TRIG_HYS, Q_TRIG_HYS,
     C_CH_ON, C_CH_OFF, Q_CH_STATE, C_CH_BAND, Q_CH_BAND, C_CH_COUP, Q_CH_COUP, C_CH_TERM, Q_CH_TERM,
-    Q_CH_TERM_ACT, C_CH_OFFS, Q_CH_OFFS, Q_CH_OFFS_ACT, C_CH_RANG, Q_CH_RANG, Q_CH_RANG_ACT,
+    Q_CH_TERM_ACT, C_CH_OFFS, Q_CH_OFFS, Q_CH_OFFS_ACT, C_CH_RANG, Q_CH_RANG, Q_CH_RANG_ACT, Q_CH_RANGES,
 };
 
 static const struct {
@@ -648,6 +648,7 @@ static const struct {
     {"CHANnel#:TERMination:ACTual?", Q_CH_TERM_ACT},
     {"CHANnel#:OFFSet", C_CH_OFFS}, {"CHANnel#:OFFSet?", Q_CH_OFFS}, {"CHANnel#:OFFSet:ACTual?", Q_CH_OFFS_ACT},
     {"CHANnel#:RANGe", C_CH_RANG}, {"CHANnel#:RANGe?", Q_CH_RANG}, {"CHANnel#:RANGe:ACTual?", Q_CH_RANG_ACT},
+    {"CHANnel#:RANGES?", Q_CH_RANGES},
 };
 
 static void set_mode(struct bridge *b, int mode)
@@ -948,6 +949,16 @@ static void scpi_execute(struct bridge *b, char *line)
     case Q_CH_RANG_ACT:
         reply(b, "%s", fmt_float(ci.range, num, sizeof(num)));
         break;
+    case Q_CH_RANGES: {
+        double ranges[64];
+        n = ts_ranges(b->dev, ranges, 64);
+        list[0] = 0;
+        for (i = 0, len = 0; i < n; i++)
+            len += snprintf(list + len, sizeof(list) - len, "%s%s", len ? "," : "",
+                fmt_float(ranges[i], num, sizeof(num)));
+        reply(b, "%s", list);
+        break;
+    }
     default:
         break;
     }

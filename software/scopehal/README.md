@@ -138,6 +138,7 @@ answered (one line); unknown commands are ignored. (D): sent by the upstream dri
 | `CHANn:TERM <1M\|50>` (D), `CHANn:TERM?`, `CHANn:TERM:ACT?` |                     | Stored; actual: always `1M`        |
 | `CHANn:OFFS <V>` (D), `CHANn:OFFS?`, `CHANn:OFFS:ACT?` | Voltage at the center of the range | The driver sends -(its offset) |
 | `CHANn:RANG <V>` (D), `CHANn:RANG?`, `CHANn:RANG:ACT?` | Full-scale (V peak-to-peak) | The driver sends `RANGE`; actual: smallest range covering the request |
+| `CHANn:RANGES?`                       | `<v1>,<v2>,...`                           | Available full-scales (V, 1X probe) |
 
 Sequences of the driver:
 

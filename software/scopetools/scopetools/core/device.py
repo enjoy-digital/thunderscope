@@ -216,7 +216,7 @@ class EmulatorDevice(ScopeDevice):
             pre, total = 0, n_samples
             if trigger is not None:
                 pre   = int(min(max(trigger.position, 0.0), 1.0)*n_samples)
-                total = 3*n_samples # Room to find a trigger with `pre` samples before it.
+                total = n_samples + max(2*n_samples, 20000) # Room to find a trigger with `pre` samples before it.
             volts = {ch: self._volts(ch, total, rate) for ch in channels}
             start, trigger_index, fraction = 0, None, 0.0
             if trigger is not None and trigger.source in volts:
