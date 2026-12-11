@@ -95,6 +95,18 @@ def test_channels_timebase_trigger(app):
     assert app.current_waveform.trigger_index is None
 
 
+def test_vertical_axis_covers_all_channels(app):
+    # CH1 at 50mV/div, CH2 at 1V/div with an offset: the (shared, in volts) axis shows both entirely.
+    app.channel_panels[0].set_state({"enabled": True, "vdiv_index": 3, "offset": 0.0})
+    app.channel_panels[1].set_state({"enabled": True, "vdiv_index": 7, "offset": 1.0})
+    app._on_channel_changed()
+    _run(app, 0.2)
+    lo, hi = dpg.get_axis_limits("y_axis")
+    for panel in (app.channel_panels[0], app.channel_panels[1]):
+        assert lo <= panel.offset - panel.range_v/2 + 1e-9 and hi >= panel.offset + panel.range_v/2 - 1e-9
+    assert (lo, hi) == pytest.approx((1.0 - app.channel_panels[1].range_v/2, 1.0 + app.channel_panels[1].range_v/2))
+
+
 def test_acquisition_modes_and_tools(app):
     app._on_run()
     for mode in ("average", "peak", "hires", "normal"):

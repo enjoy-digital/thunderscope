@@ -491,9 +491,13 @@ class ScopeApp:
     def _update_axes(self):
         td  = self.timebase_panel.time_div
         pre = self.trigger_panel.trigger.position*self.timebase_panel.window
-        p   = self.channel_panels[self.active_channels[0]]
+        # The vertical axis is in volts and shared: it covers the range of every enabled channel
+        # (with the scale of the first one only, the others were cut by the screen).
+        panels = [self.channel_panels[ch] for ch in self.active_channels]
+        lo = min(p.offset - p.range_v*p.probe/2 for p in panels)
+        hi = max(p.offset + p.range_v*p.probe/2 for p in panels)
         self.waveform_plot.set_axis_limits(x_min_us=-pre*1e6, x_max_us=(self.timebase_panel.window - pre)*1e6,
-            y_range_v=p.range_v*p.probe, y_center_v=p.offset, time_div_s=td, v_div=p.v_div*p.probe)
+            y_range_v=hi - lo, y_center_v=(hi + lo)/2, time_div_s=td, v_div=(hi - lo)/8)
         self.waveform_plot.set_trigger_level(self.trigger_panel.trigger.level)
 
     def _on_timebase_changed(self, *args):
