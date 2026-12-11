@@ -38,6 +38,10 @@ from scopetools.gui.logger_panel import LoggerPanel
 from scopetools.gui.power_panel import PowerPanel
 from scopetools.gui.jitter_panel import JitterPanel
 from scopetools.gui.eye_diagram import EyeDiagram
+from scopetools.gui.filter_panel import FilterPanel
+from scopetools.gui.harmonics_plot import HarmonicsPlot
+from scopetools.gui.spectrogram_plot import SpectrogramPlot
+from scopetools.gui.correlation_panel import CorrelationPanel
 
 # Scope GUI Application ---------------------------------------------------------------------------
 
@@ -177,6 +181,7 @@ class ScopeApp:
         self._task_result = None
         self._task_done = None
         self._request_id = 0
+        self._unfiltered = None     # Last live waveform before the digital filter.
         # Registries filled by _setup_gui():
         self.views  = {}            # {plot tab label: view}: update(waveform) when visible.
         self.panels = []            # Panels: update(waveform) for each displayed waveform.
@@ -291,8 +296,15 @@ class ScopeApp:
                 with dpg.tab(label="Eye"):
                     self.eye_diagram = EyeDiagram(CHANNEL_COLORS)
                     self.eye_diagram.create(height=PLOT_H)
-            self.views["Eye"] = self.eye_diagram
-            self.state_panels["eye"] = self.eye_diagram
+                with dpg.tab(label="Harmonics"):
+                    self.harmonics_plot = HarmonicsPlot(CHANNEL_COLORS)
+                    self.harmonics_plot.create(height=PLOT_H)
+                with dpg.tab(label="Spectrogram"):
+                    self.spectrogram_plot = SpectrogramPlot(CHANNEL_COLORS)
+                    self.spectrogram_plot.create(height=PLOT_H)
+            self.views.update({"Eye": self.eye_diagram, "Harmonics": self.harmonics_plot})
+            self.state_panels.update(eye=self.eye_diagram, harmonics=self.harmonics_plot,
+                spectrogram=self.spectrogram_plot)
             self.views.update({"FFT": self.fft_plot, "Zoom": self.zoom_plot, "XY": self.xy_plot,
                 "Hist": self.histogram_plot, "Density": self.density_plot})
             self.live.append(self.trend_plot)      # Statistics over every waveform, visible or not.
@@ -326,6 +338,9 @@ class ScopeApp:
                         self.acquire_panel = AcquirePanel(self._on_acquire_changed)
                         self.acquire_panel.create(width=200, height=CTRL_H)
                         dpg.add_spacer(width=3)
+                        self.filter_panel = FilterPanel(CHANNEL_COLORS, on_changed_callback=self._on_filter_changed)
+                        self.filter_panel.create(width=300, height=CTRL_H)
+                        dpg.add_spacer(width=3)
                         self.math_panel = MathPanel(lambda: None)
                         self.math_panel.create(width=220, height=CTRL_H)
                         dpg.add_spacer(width=3)
@@ -351,6 +366,9 @@ class ScopeApp:
                         dpg.add_spacer(width=3)
                         self.power_panel = PowerPanel(CHANNEL_COLORS)
                         self.power_panel.create(width=480, height=CTRL_H)
+                        dpg.add_spacer(width=3)
+                        self.correlation_panel = CorrelationPanel(CHANNEL_COLORS)
+                        self.correlation_panel.create(width=300, height=CTRL_H)
                 with dpg.tab(label="History"):
                     with dpg.group(horizontal=True):
                         self.recorder_panel = RecorderPanel(CHANNEL_COLORS, show_waveform=self._show_history)
@@ -363,9 +381,9 @@ class ScopeApp:
                         self.export_panel = ExportPanel(self._get_waveform, self._load_waveform)
                         self.export_panel.create(width=260, height=CTRL_H)
             self.panels += [self.measurements_panel, self.spectral_panel, self.counter_panel, self.power_panel,
-                self.jitter_panel]
+                self.jitter_panel, self.correlation_panel]
             self.live   += [self.logger_panel]
-            self.state_panels.update(jitter=self.jitter_panel, power=self.power_panel, recorder=self.recorder_panel, logger=self.logger_panel)
+            self.state_panels.update(filter=self.filter_panel, correlation=self.correlation_panel, jitter=self.jitter_panel, power=self.power_panel, recorder=self.recorder_panel, logger=self.logger_panel)
 
             # Status bar.
             with dpg.group(horizontal=True):
@@ -673,9 +691,16 @@ class ScopeApp:
         # Only the visible plot is updated.
         if tab in self.views:
             self.views[tab].update(waveform)
+        elif tab == "Spectrogram":
+            self.spectrogram_plot.update(waveform, t0=t0) # Same time origin as the time view.
         for panel in self.panels:
             panel.update(waveform)
-        self.waveform_plot.update_decode_overlay(self.decode_panel.decode(waveform))
+        self.waveform_plot.update_decode_overlay(self.decode_panel.decode(waveform, t0=t0))
+
+    def _on_filter_changed(self, *args):
+        """Stopped: the waveform on the screen is filtered again with the new settings."""
+        if not self.running and self._unfiltered is not None and not self.recorder_panel.browsing:
+            self._show_history(self.filter_panel.apply(self._unfiltered))
 
     def _show_history(self, waveform):
         """A waveform of the history (the live display is paused while browsing it)."""
@@ -735,6 +760,8 @@ class ScopeApp:
             self._check_actual_settings()
             trigger  = self.capture.request[2]["trigger"]
             waveform = self.acquire_panel.process(waveform)
+            self._unfiltered = waveform
+            waveform = self.filter_panel.apply(waveform)
             for consumer in self.live:
                 consumer.update(waveform)
             if self.recorder_panel.browsing:

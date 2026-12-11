@@ -300,3 +300,32 @@ def test_trend_history_logger_power(app, tmp_path):
     app.recorder_panel.live()
     _captures(app)
     assert not app.recorder_panel.browsing and app.current_waveform is not shown
+
+
+def test_filter_harmonics_spectrogram_correlation(app):
+    app.channel_panels[1].set_state({"enabled": True})
+    app._on_channel_changed()
+    app.correlation_panel.set_state({**app.correlation_panel.get_state(), "enabled": True})
+    app._on_run()
+    tabs = {dpg.get_item_label(t): t for t in dpg.get_item_children("plot_tabs", 1)}
+    for name in ("Harmonics", "Spectrogram", "Time"):
+        dpg.set_value("plot_tabs", tabs[name])
+        _captures(app, 5)
+    # Digital filter: a high-pass far above the signal removes it; the waveform keeps its size.
+    before = app.current_waveform
+    state  = app.filter_panel.get_state()
+    app.filter_panel.set_state({**state, "enabled": True, "kind": "highpass",
+        "cutoff_hz": min(20*before.measure(0)["Freq"], before.sample_rate/4)})
+    _captures(app, 3)
+    after = app.current_waveform
+    assert after.n_samples == before.n_samples and after.channel_list == before.channel_list
+    v0, v1 = before.voltage(0), after.voltage(0)
+    assert (v1.max() - v1.min()) < 0.5*(v0.max() - v0.min())
+    # Stopped: changing the filter redisplays the same capture.
+    app._on_stop()
+    _run(app, 0.5, until=lambda: app.capture.state == "stopped")
+    _run(app, 0.2)
+    app.filter_panel.set_state({**state, "enabled": False})
+    app._on_filter_changed()
+    v2 = app.current_waveform.voltage(0)
+    assert (v2.max() - v2.min()) > 0.8*(v0.max() - v0.min())
