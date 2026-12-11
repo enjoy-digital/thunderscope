@@ -187,6 +187,7 @@ class ScopeApp:
         self._task_done = None
         self._request_id = 0
         self._unfiltered = None     # Last live waveform before the digital filter.
+        self._tab = "Time"
         self._t0 = 0.0              # Time origin (trigger) of the waveform on the screen (s from its start).
         # Registries filled by _setup_gui():
         self.views  = {}            # {plot tab label: view}: update(waveform) when visible.
@@ -595,6 +596,8 @@ class ScopeApp:
         mode = self.acquire_panel.processor.device_mode if hasattr(self, "acquire_panel") else "sample"
         return self.scope.samplerates(max(len(self.active_channels), 1), mode)
 
+    LONG_VIEWS = {"Harmonics": 50000, "Spectrogram": 50000, "Eye": 50000}  # Minimum samples.
+
     def _update_request(self, force=False):
         """Request for the capture thread, from the current settings."""
         tb   = self.timebase_panel
@@ -607,6 +610,10 @@ class ScopeApp:
                 rate = self.scope.pick_samplerate(1e9/ds, len(self.active_channels), mode)
             if ns is not None:
                 n = ns
+        elif self._get_active_plot_tab() in self.LONG_VIEWS:
+            # These analyses need many periods/bits: a longer record than the screen of the time view
+            # (same rate).
+            n = min(max(n, self.LONG_VIEWS[self._get_active_plot_tab()]), self.scope.max_samples)
         settings = {}
         for ch in self.active_channels:
             p = self.channel_panels[ch]
@@ -784,6 +791,12 @@ class ScopeApp:
             self._task = None
             self._task_done(*self._task_result)
         self._update_status()
+        tab = self._get_active_plot_tab()
+        if tab != self._tab:
+            # The record length depends on the view.
+            self._tab = tab
+            if self.capture.request is not None and self.capture.request[2]["trigger"] is not None:
+                self._update_request()
         self.recorder_panel.tick()
         try:
             request_id, waveform = self.capture.waveforms.get_nowait()
