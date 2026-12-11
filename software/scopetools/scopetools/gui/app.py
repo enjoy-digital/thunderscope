@@ -32,6 +32,12 @@ from scopetools.gui.spectral_panel import SpectralPanel
 from scopetools.gui.siggen_panel import SigGenPanel
 from scopetools.gui.decode_panel import DecodePanel
 from scopetools.gui.counter_panel import CounterPanel
+from scopetools.gui.trend_plot import TrendPlot
+from scopetools.gui.recorder_panel import RecorderPanel
+from scopetools.gui.logger_panel import LoggerPanel
+from scopetools.gui.power_panel import PowerPanel
+from scopetools.gui.jitter_panel import JitterPanel
+from scopetools.gui.eye_diagram import EyeDiagram
 
 # Scope GUI Application ---------------------------------------------------------------------------
 
@@ -171,6 +177,11 @@ class ScopeApp:
         self._task_result = None
         self._task_done = None
         self._request_id = 0
+        # Registries filled by _setup_gui():
+        self.views  = {}            # {plot tab label: view}: update(waveform) when visible.
+        self.panels = []            # Panels: update(waveform) for each displayed waveform.
+        self.live   = []            # update(waveform) for each live waveform (statistics, logging).
+        self.state_panels = {}      # {name: panel with get_state()/set_state()} kept in the session.
         self._message = ("", 0.0)   # Message (error, note) held in the toolbar, and until when.
 
     @property
@@ -274,6 +285,18 @@ class ScopeApp:
                 with dpg.tab(label="Density"):
                     self.density_plot = DensityPlot(CHANNEL_COLORS)
                     self.density_plot.create(height=PLOT_H)
+                with dpg.tab(label="Trend"):
+                    self.trend_plot = TrendPlot(CHANNEL_COLORS)
+                    self.trend_plot.create(height=PLOT_H)
+                with dpg.tab(label="Eye"):
+                    self.eye_diagram = EyeDiagram(CHANNEL_COLORS)
+                    self.eye_diagram.create(height=PLOT_H)
+            self.views["Eye"] = self.eye_diagram
+            self.state_panels["eye"] = self.eye_diagram
+            self.views.update({"FFT": self.fft_plot, "Zoom": self.zoom_plot, "XY": self.xy_plot,
+                "Hist": self.histogram_plot, "Density": self.density_plot})
+            self.live.append(self.trend_plot)      # Statistics over every waveform, visible or not.
+            self.state_panels["trend"] = self.trend_plot
 
             # Signal generator (emulator only).
             if self._is_demo:
@@ -321,10 +344,28 @@ class ScopeApp:
                         dpg.add_spacer(width=3)
                         self.counter_panel = CounterPanel()
                         self.counter_panel.create(width=340, height=CTRL_H)
+                with dpg.tab(label="Analysis"):
+                    with dpg.group(horizontal=True, tag="analysis_group"):
+                        self.jitter_panel = JitterPanel(CHANNEL_COLORS)
+                        self.jitter_panel.create(width=660, height=CTRL_H)
+                        dpg.add_spacer(width=3)
+                        self.power_panel = PowerPanel(CHANNEL_COLORS)
+                        self.power_panel.create(width=480, height=CTRL_H)
+                with dpg.tab(label="History"):
+                    with dpg.group(horizontal=True):
+                        self.recorder_panel = RecorderPanel(CHANNEL_COLORS, show_waveform=self._show_history)
+                        self.recorder_panel.create(width=420, height=CTRL_H)
+                        dpg.add_spacer(width=3)
+                        self.logger_panel = LoggerPanel(CHANNEL_COLORS)
+                        self.logger_panel.create(width=420, height=CTRL_H)
                 with dpg.tab(label="File"):
                     with dpg.group(horizontal=True):
                         self.export_panel = ExportPanel(self._get_waveform, self._load_waveform)
                         self.export_panel.create(width=260, height=CTRL_H)
+            self.panels += [self.measurements_panel, self.spectral_panel, self.counter_panel, self.power_panel,
+                self.jitter_panel]
+            self.live   += [self.logger_panel]
+            self.state_panels.update(jitter=self.jitter_panel, power=self.power_panel, recorder=self.recorder_panel, logger=self.logger_panel)
 
             # Status bar.
             with dpg.group(horizontal=True):
@@ -630,16 +671,19 @@ class ScopeApp:
         self.waveform_plot.update_references(self.reference_panel.get_visible_refs(), t0=t0)
 
         # Only the visible plot is updated.
-        if   tab == "FFT":     self.fft_plot.update(waveform)
-        elif tab == "Density": self.density_plot.update(waveform)
-        elif tab == "XY":      self.xy_plot.update(waveform)
-        elif tab == "Hist":    self.histogram_plot.update(waveform)
-        elif tab == "Zoom":    self.zoom_plot.update(waveform)
-
-        self.measurements_panel.update(waveform)
-        self.spectral_panel.update(waveform)
-        self.counter_panel.update(waveform)
+        if tab in self.views:
+            self.views[tab].update(waveform)
+        for panel in self.panels:
+            panel.update(waveform)
         self.waveform_plot.update_decode_overlay(self.decode_panel.decode(waveform))
+
+    def _show_history(self, waveform):
+        """A waveform of the history (the live display is paused while browsing it)."""
+        self.current_waveform = waveform
+        try:
+            self._display_waveform(waveform)
+        except Exception as e:
+            self._notify(f"Display error: {e}")
 
     # ---- Update Loop ----
 
@@ -656,7 +700,9 @@ class ScopeApp:
         if dpg.get_value("run_state") != label:
             dpg.set_value("run_state", label)
             dpg.configure_item("run_state", color=color)
-            dpg.configure_item("btn_run", label=" RUN " if c.running else " Run ")
+        button = " RUN " if c.running else " Run "
+        if dpg.get_item_label("btn_run") != button:
+            dpg.configure_item("btn_run", label=button)
         if c.state == "waiting":
             dpg.set_value("status_text", "Waiting for trigger")
         if self._message[0] and now >= self._message[1]:
@@ -677,6 +723,7 @@ class ScopeApp:
             self._task = None
             self._task_done(*self._task_result)
         self._update_status()
+        self.recorder_panel.tick()
         try:
             request_id, waveform = self.capture.waveforms.get_nowait()
         except queue.Empty:
@@ -688,6 +735,11 @@ class ScopeApp:
             self._check_actual_settings()
             trigger  = self.capture.request[2]["trigger"]
             waveform = self.acquire_panel.process(waveform)
+            for consumer in self.live:
+                consumer.update(waveform)
+            if self.recorder_panel.browsing:
+                return # Looking at the history: the live waveforms are not shown (nor recorded).
+            self.recorder_panel.update(waveform)
             self.current_waveform = waveform
             self._display_waveform(waveform)
             self.displayed += 1
@@ -733,6 +785,7 @@ class ScopeApp:
         dpg.render_dearpygui_frame()
 
     def shutdown(self):
+        self.logger_panel.stop()
         self.capture.stop()
         self.capture.join(3.0)
         self._save_session()

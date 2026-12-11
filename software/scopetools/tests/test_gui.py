@@ -133,7 +133,8 @@ def test_presets(app, tmp_path, monkeypatch):
     app._on_save_preset()
     state = presets.get_state_from_gui(app)
     app._on_default_setup()
-    assert presets.get_state_from_gui(app) == presets.DEFAULT_SESSION
+    default = presets.get_state_from_gui(app)
+    assert {k: default[k] for k in presets.DEFAULT_SESSION} == presets.DEFAULT_SESSION
     app._on_load_preset()
     assert presets.get_state_from_gui(app) == state
     app._on_run()
@@ -261,3 +262,41 @@ def test_stop_during_slow_capture():
         app.shutdown()
         scope.close()
         assert time.time() - t0 < 3.0
+
+
+def test_trend_history_logger_power(app, tmp_path):
+    app.channel_panels[1].set_state({"enabled": True})
+    app._on_channel_changed()
+    app.trend_plot.set_state({"enabled": True, "channel": 0, "key": "Vpp", "rate": "Max"})
+    app.power_panel.set_state({"enabled": True, "v_channel": 0, "i_channel": 1, "scale": 1.0})
+    app.recorder_panel.set_recording(True)
+    path = str(tmp_path / "log.csv")
+    app.logger_panel.set_state({"path": path, "interval": 0.0, "channels": [0], "keys": ["Vpp", "Freq"]})
+    assert app.logger_panel.start()
+    app._on_run()
+    for tab in dpg.get_item_children("plot_tabs", 1):          # The trend runs whatever the view.
+        dpg.set_value("plot_tabs", tab)
+        _captures(app, 4)
+    assert len(app.trend_plot.trend) >= 20
+    assert app.power_panel.result is not None
+    app.jitter_panel.set_state({"enabled": True, "channel": 0})
+    _run(app, 0.5)
+    assert app.jitter_panel.result is not None
+    assert app.eye_diagram.result is not None                  # Its tab was visited above.
+    app.logger_panel.stop()
+    lines = open(path).read().splitlines()
+    assert lines[0].startswith("time_iso,elapsed_s,CH1_Vpp_V,CH1_Freq_Hz") and len(lines) > 10
+
+    # History: browsing shows recorded waveforms and pauses the live display.
+    recorded = len(app.recorder_panel.history)
+    assert recorded >= 20
+    app.recorder_panel._on_prev()
+    app.recorder_panel._on_prev()
+    assert app.recorder_panel.browsing
+    shown, displayed = app.current_waveform, app.displayed
+    _run(app, 0.3)
+    assert app.current_waveform is shown and app.displayed == displayed
+    assert len(app.recorder_panel.history) == recorded
+    app.recorder_panel.live()
+    _captures(app)
+    assert not app.recorder_panel.browsing and app.current_waveform is not shown

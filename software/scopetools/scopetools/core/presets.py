@@ -88,6 +88,7 @@ def get_state_from_gui(app):
         "timebase": {"index": app.timebase_panel._step_index},
         "trigger":  app.trigger_panel.get_state(),
         "acquire":  app.acquire_panel.get_state(),
+        "panels":   {name: panel.get_state() for name, panel in app.state_panels.items()},
     }
 
 
@@ -99,6 +100,9 @@ def apply_state_to_gui(app, state):
             panel.set_state(ch_state)
     app.trigger_panel.set_state(state.get("trigger", {}))
     app.acquire_panel.set_state(state.get("acquire", {}))
+    for name, panel_state in state.get("panels", {}).items():
+        if name in app.state_panels and isinstance(panel_state, dict):
+            app.state_panels[name].set_state(panel_state)
     app._on_channel_changed()
     if "index" in state.get("timebase", {}):
         app.timebase_panel.set_index(state["timebase"]["index"])
