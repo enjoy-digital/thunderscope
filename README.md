@@ -32,6 +32,8 @@ PCIe oscilloscope/digitizer usable from C tools, Python and existing software.
   `thunderscope_record` (raw/CSV/WAV/SigMF), `thunderscope_scpi` (SCPI server).
 - **Integrations**: ngscopeclient (bridge), sigrok/PulseView (libsigrok driver), SoapySDR/GNU Radio
   (module), Python (NumPy).
+- **scopetools**: Python oscilloscope application (GUI, command line, decoders, exports) on the board,
+  the simulated device or a board of another machine: [software/scopetools](software/scopetools/README.md).
 
 Status and what is verified on hardware or only in simulation: [doc/PLAN.md](doc/PLAN.md).
 
@@ -41,6 +43,7 @@ Status and what is verified on hardware or only in simulation: [doc/PLAN.md](doc
 - `gateware/`: CRG, frontend, ADC PHY, datapath (trigger, decimation), capture.
 - `software/kernel/`, `software/user/`: LitePCIe driver, libthunderscope and the tools.
 - `software/{python,scopehal,sigrok,soapysdr}/`: bindings and integrations.
+- `software/scopetools/`: oscilloscope application.
 - `test/`: simulations and host software tests (pytest). `scripts/`: remote test loop.
 - `doc/`: [GATEWARE](doc/GATEWARE.md), [SOFTWARE](doc/SOFTWARE.md), [HARDWARE](doc/HARDWARE.md), [PLAN](doc/PLAN.md).
 

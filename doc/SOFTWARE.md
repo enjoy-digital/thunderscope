@@ -101,8 +101,18 @@ Each has its own README with build/test instructions and limits:
 - sigrok / PulseView: [software/sigrok/README.md](../software/sigrok/README.md)
 - SoapySDR / GNU Radio: [software/soapysdr/README.md](../software/soapysdr/README.md)
 
+## Application
+
+`scopetools` (GUI, `scope` command line, decoders, exports) uses the Python bindings, or the bridge for a
+board in another machine: [software/scopetools/README.md](../software/scopetools/README.md).
+
+```sh
+scope gui -d sim                 # Or the board (default), remote:host, --demo.
+```
+
 ## Tests
 
 `python3 -m pytest` runs everything that needs no hardware: gateware simulations, generated Verilog
 (Verilator), CSR map, C library/tools (`make check`) and the Python bindings on the simulated device.
-On the board: `scripts/remote.sh test` (see [HARDWARE.md](HARDWARE.md)).
+`python3 -m pytest software/scopetools` runs the tests of the application (emulator, simulated device,
+bridge, GUI). On the board: `scripts/remote.sh test` (see [HARDWARE.md](HARDWARE.md)).

@@ -22,6 +22,7 @@ against reference models, host software against the simulated device (`-d sim`).
 | 10| SCPI server, Python   | Simulated, board | `thunderscope_scpi`, `software/python/thunderscope`. |
 | 11| Update / release      | Not done | Flash over PCIe blocked by the STARTUPE2 use in the CRG (see HARDWARE.md); no release script. |
 | 12| Docs                  | Done | This directory. |
+| 13| Application (scopetools) | Simulated, board | `software/scopetools`: GUI, `scope` command line, decoders, exports; on the board, the simulated device or a bridge. GUI only run headless (Xvfb). |
 
 ## Not implemented
 
@@ -80,6 +81,10 @@ With a signal (2026-12-11: 10MHz OCXO sine on CH1, the other inputs open, 50X pa
 - sigrok: `sigrok-cli` of `software/sigrok/build.sh` built on the test machine: scan, captures in
   1/2/4 channel modes, triggers (position, frames), continuous; a live acquisition in the packaged
   PulseView with this libsigrok.
+- scopetools (2026-12-11, 10MHz on CH1): command line on the board (`info`, `autosetup`: 10.000061MHz,
+  1V/div, 50ns/div; triggered capture with the level crossing at the requested position; hires and
+  peak captures); GUI on another machine through the bridge and an SSH tunnel (`remote:`): autosetup,
+  trace triggered at the center, 265 waveforms/s. Not looked at on a real display.
 - ngscopeclient bridge, with the Python transcription of the upstream driver: triggered waveforms
   in 1/2/4 channel modes, decimated, "12 bit", single, normal/auto (400 to 600 waveforms/s).
 - Found and fixed: a capture started right after a relay change was shifted (up to 100 LSB, 80ms
