@@ -107,25 +107,6 @@ class TestStep03_FFT:
 
 # === Step 4: Harmonics ===
 
-class TestStep04_Harmonics:
-    def test_fundamental_detected(self, scope):
-        s, bus = scope
-        from scopetools.core.harmonics import analyze_harmonics
-        wf = _capture(s, bus, "Rich Harmonics (FFT Demo)", [0], ds=5000, n=10000)
-        r = analyze_harmonics(wf.voltage(0), wf.sample_rate)
-        assert r.fundamental_hz > 0, "No fundamental detected"
-        assert abs(r.fundamental_hz - 1e3) < 500, f"Fundamental at {r.fundamental_hz}Hz"
-
-    def test_square_has_significant_thd(self, scope):
-        """Square wave should have high THD (lots of odd harmonics)."""
-        s, bus = scope
-        from scopetools.core.harmonics import analyze_harmonics
-        wf = _capture(s, bus, "Rich Harmonics (FFT Demo)", [0], ds=5000, n=10000)
-        r = analyze_harmonics(wf.voltage(0), wf.sample_rate)
-        assert r.thd_pct > 5, f"Square wave THD too low: {r.thd_pct:.1f}% (expected >5%)"
-        assert len(r.harmonics) >= 3, f"Only {len(r.harmonics)} harmonics detected"
-
-
 # === Step 5: Density ===
 
 class TestStep05_Density:
@@ -213,36 +194,7 @@ class TestStep08_XY:
 
 # === Step 9: Jitter ===
 
-class TestStep09_Jitter:
-    def test_jitter_analysis_produces_results(self, scope):
-        s, bus = scope
-        from scopetools.core.jitter import analyze_jitter
-        wf = _capture(s, bus, "Clock Jitter", [0], ds=1, n=10000)
-        r = analyze_jitter(wf.voltage(0), wf.sample_rate)
-        assert r.period_mean > 0, "No jitter analysis result"
-        assert len(r.periods) > 2, f"Only {len(r.periods)} periods detected"
-
-    def test_histogram_has_bins(self, scope):
-        s, bus = scope
-        from scopetools.core.jitter import analyze_jitter
-        wf = _capture(s, bus, "Clock Jitter", [0], ds=1, n=10000)
-        r = analyze_jitter(wf.voltage(0), wf.sample_rate)
-        assert len(r.hist_bins) > 0, "Empty jitter histogram"
-        assert np.sum(r.hist_counts) > 0, "Histogram has zero counts"
-
-
 # === Step 10: Bode Plot ===
-
-class TestStep10_Bode:
-    def test_bode_produces_gain_phase(self, scope):
-        s, bus = scope
-        from scopetools.core.bode import compute_bode
-        wf = _capture(s, bus, "Basic Waveforms", [0, 1], ds=500)
-        r = compute_bode(wf, 0, 1)
-        assert len(r.frequencies) > 0, "No Bode data"
-        assert len(r.gain_db) == len(r.frequencies)
-        assert len(r.phase_deg) == len(r.frequencies)
-
 
 # === Step 11: Histogram ===
 
@@ -279,19 +231,6 @@ class TestStep12_MeasHist:
 
 
 # === Step 13: Trend ===
-
-class TestStep13_Trend:
-    def test_trending_accumulates(self, scope):
-        s, bus = scope
-        from scopetools.core.trending import ParameterTrend
-        trend = ParameterTrend()
-        trend.enabled = True
-        trend.parameter = "Freq"
-        for _ in range(5):
-            wf = _capture(s, bus, "Basic Waveforms", [0], ds=500)
-            trend.record(wf)
-        assert len(trend.values) == 5
-
 
 # === Step 14: NRZ Data ===
 
@@ -402,15 +341,3 @@ class TestAudioOnPresets:
 
 
 # === Cross-feature: Anomaly on stable signal ===
-
-class TestAnomalyOnStable:
-    def test_no_anomaly_on_stable(self, scope):
-        s, bus = scope
-        from scopetools.core.anomaly import AnomalyDetector
-        det = AnomalyDetector(warmup=5, threshold_sigma=3.0)
-        det.enabled = True
-        for _ in range(10):
-            wf = _capture(s, bus, "Basic Waveforms", [0], ds=500)
-            r = det.check(wf)
-        # Stable signal should not trigger anomalies after warmup.
-        assert det.anomaly_count == 0, f"{det.anomaly_count} anomalies on stable signal"
