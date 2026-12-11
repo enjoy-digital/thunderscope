@@ -88,21 +88,21 @@ SIGNAL_LIBRARY = {
         },
     },
     "Serial NRZ (Eye Diagram)": {
-        "description": "1 Mbit/s random NRZ data with rise time. Eye tab: set 1.0 Mbit/s.",
+        "description": "1 Mbit/s random NRZ data with rise time. See the Eye tab.",
         "channels": {
             0: {"type": "nrz", "freq": 1e6, "amp": 0.8, "rise_time": 200e-9, "noise": 0.03, "seed": 42},
             1: {"type": "nrz", "freq": 1e6, "amp": 0.8, "rise_time": 400e-9, "noise": 0.08, "seed": 99},
         },
     },
     "PRBS-7 (Eye Diagram)": {
-        "description": "1 Mbit/s PRBS-7 pattern. Eye tab: set 1.0 Mbit/s. Compare CH1 (clean) vs CH2 (noisy).",
+        "description": "1 Mbit/s PRBS-7 pattern. See the Eye tab. Compare CH1 (clean) vs CH2 (noisy).",
         "channels": {
             0: {"type": "prbs", "freq": 1e6, "amp": 0.8, "rise_time": 200e-9, "noise": 0.03, "prbs_order": 7},
             1: {"type": "prbs", "freq": 1e6, "amp": 0.8, "rise_time": 400e-9, "noise": 0.08, "prbs_order": 7},
         },
     },
     "High-Speed Serial (Eye)": {
-        "description": "10 Mbit/s NRZ with ISI. Eye tab: set 10.0 Mbit/s.",
+        "description": "10 Mbit/s NRZ with ISI. See the Eye tab.",
         "channels": {
             0: {"type": "nrz", "freq": 10e6, "amp": 0.8, "rise_time": 15e-9, "noise": 0.02, "seed": 7},
             1: {"type": "nrz", "freq": 10e6, "amp": 0.8, "rise_time": 40e-9, "noise": 0.06, "seed": 13},

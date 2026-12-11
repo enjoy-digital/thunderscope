@@ -85,6 +85,10 @@ With a signal (2026-12-11: 10MHz OCXO sine on CH1, the other inputs open, 50X pa
   1V/div, 50ns/div; triggered capture with the level crossing at the requested position; hires and
   peak captures); GUI on another machine through the bridge and an SSH tunnel (`remote:`): autosetup,
   trace triggered at the center, 265 waveforms/s. Not looked at on a real display.
+- scopetools analyses on the board (2026-12-11, 10MHz on CH2, 8V range): harmonics (10.000055MHz, H3
+  at -40.5dBc, SNR 36.9dB), jitter (159ps RMS TIE for an estimated floor of 85ps), search (499 of 500
+  edges of the record), mask test (400 of 400 passed), anomaly detection (no false alarm over 400),
+  trigger at the center of a 0.5s window with a 250ms timeout.
 - ngscopeclient bridge, with the Python transcription of the upstream driver: triggered waveforms
   in 1/2/4 channel modes, decimated, "12 bit", single, normal/auto (400 to 600 waveforms/s).
 - Found and fixed: a capture started right after a relay change was shifted (up to 100 LSB, 80ms
