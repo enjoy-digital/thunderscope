@@ -14,31 +14,26 @@ import dearpygui.dearpygui as dpg
 MAX_DISPLAY_POINTS = 2000
 PERSISTENCE_DEPTH  = 8
 
+def _format_si(value, unit, steps):
+    """Value with the largest prefix of steps ((scale, prefix), decreasing) giving at least 1."""
+    if abs(value) < steps[-1][0]*1e-6:
+        return "0"
+    for scale, prefix in steps:
+        if abs(value) >= scale*(1 - 1e-9):
+            break
+    return f"{round(value/scale, 6):.4g} {prefix}{unit}"
+
 def _format_time(t_s):
     """Format a time value with proper SI units for axis ticks."""
-    if t_s == 0:
-        return "0"
-    if abs(t_s) >= 1.0:
-        return f"{t_s:.3g} s"
-    if abs(t_s) >= 1e-3:
-        return f"{t_s*1e3:.3g} ms"
-    if abs(t_s) >= 1e-6:
-        return f"{t_s*1e6:.3g} us"
-    return f"{t_s*1e9:.3g} ns"
+    return _format_si(t_s, "s", ((1.0, ""), (1e-3, "m"), (1e-6, "u"), (1e-9, "n")))
 
 def _format_voltage(v):
     """Format a voltage value with proper SI units for axis ticks."""
-    if v == 0:
-        return "0"
-    if abs(v) >= 1.0:
-        return f"{v:.3g} V"
-    if abs(v) >= 1e-3:
-        return f"{v*1e3:.3g} mV"
-    return f"{v*1e6:.3g} uV"
+    return _format_si(v, "V", ((1.0, ""), (1e-3, "m"), (1e-6, "u")))
 
 class WaveformPlot:
     """Professional-grade waveform plot with scope graticule, cursors,
-    trigger level indicator, ground markers, and persistence."""
+    trigger level indicator and persistence."""
     def __init__(self, channel_colors):
         self.channel_colors = channel_colors
         self.series_tags = {}
@@ -142,14 +137,6 @@ class WaveformPlot:
                               color=(80, 130, 255, 100), default_value=0,
                               vertical=False, callback=self._on_cursor_moved)
 
-            # --- Plot annotations for ground markers ---
-            for ch in range(4):
-                color = self.channel_colors[ch]
-                tag = f"ground_marker_ch{ch}"
-                dpg.add_plot_annotation(label=f"CH{ch+1} GND", tag=tag,
-                                        default_value=(0, 0), offset=(5, 0),
-                                        color=color, clamped=True)
-
         # --- Info bar below plot ---
         with dpg.group(horizontal=True, tag="info_bar"):
             for ch in range(4):
@@ -220,11 +207,12 @@ class WaveformPlot:
             for p in range(PERSISTENCE_DEPTH):
                 dpg.set_value(f"persist_ch{ch}_{p}", [[], []])
 
-    def update(self, waveform, math_data=None):
+    def update(self, waveform, math_data=None, t0=0.0):
+        """t0: time of the origin of the time axis (the trigger) from the first sample (s)."""
         if waveform is None:
             return
 
-        time_us = waveform.time_axis * 1e6
+        time_us = (waveform.time_axis - t0) * 1e6
         n = len(time_us)
         stride = max(1, n // MAX_DISPLAY_POINTS)
         t_display = time_us[::stride].tolist()
@@ -234,13 +222,6 @@ class WaveformPlot:
             if ch in waveform.raw_data:
                 v_display = waveform.voltage(ch)[::stride].tolist()
                 dpg.set_value(tag, [t_display, v_display])
-
-                # Ground marker: show at channel offset position.
-                offset = waveform.channels[ch].offset_v if ch in waveform.channels else 0
-                try:
-                    dpg.set_value(f"ground_marker_ch{ch}", (t_display[0] if t_display else 0, offset))
-                except Exception:
-                    pass
 
                 if self.persistence:
                     self._history[ch].insert(0, v_display)
@@ -265,8 +246,7 @@ class WaveformPlot:
         # --- Clipping detection ---
         clipping_chs = []
         for ch in waveform.channel_list:
-            raw = waveform.raw_data[ch]
-            if np.any(raw <= 1) or np.any(raw >= 254):
+            if waveform.clipped(ch):
                 clipping_chs.append(f"CH{ch+1}")
         if clipping_chs:
             dpg.set_value("clipping_warning", f"CLIPPING: {', '.join(clipping_chs)}")
@@ -285,26 +265,29 @@ class WaveformPlot:
                 f"CH{ch+1}: Vpp={v_str}  f={f_str}")
 
     def set_axis_limits(self, x_max_us=None, y_range_v=None,
-                        time_div_s=None, v_div=None):
+                        time_div_s=None, v_div=None, x_min_us=0.0, y_center_v=0.0):
         """Set axis limits and division ticks like a real scope graticule.
 
         Args:
-            x_max_us:   Total X range in microseconds.
-            y_range_v:  Total Y range in volts (symmetric around 0).
+            x_max_us:   End of the X range in microseconds (x_min_us: start, the trigger is at 0).
+            y_range_v:  Total Y range in volts (around y_center_v).
             time_div_s: Time per division in seconds (for tick labels).
             v_div:      Voltage per division (for tick labels).
         """
         try:
             if x_max_us is not None:
-                dpg.set_axis_limits("x_axis", 0, x_max_us)
+                self._x_min_us = x_min_us
+                dpg.set_axis_limits("x_axis", x_min_us, x_max_us)
             if y_range_v is not None:
-                dpg.set_axis_limits("y_axis", -y_range_v / 2, y_range_v / 2)
+                self._y_center_v = y_center_v
+                dpg.set_axis_limits("y_axis", y_center_v - y_range_v / 2, y_center_v + y_range_v / 2)
 
             # Set X axis ticks at division boundaries (10 divisions).
             if time_div_s is not None:
                 x_ticks = []
+                x0 = getattr(self, "_x_min_us", 0.0) * 1e-6
                 for i in range(11):  # 0 to 10 divisions.
-                    t_s = time_div_s * i
+                    t_s = x0 + time_div_s * i
                     t_us = t_s * 1e6
                     label = _format_time(t_s)
                     x_ticks.append((label, t_us))
@@ -313,8 +296,9 @@ class WaveformPlot:
             # Set Y axis ticks at division boundaries (8 divisions, symmetric).
             if v_div is not None:
                 y_ticks = []
+                yc = getattr(self, "_y_center_v", 0.0)
                 for i in range(-4, 5):  # -4 to +4 divisions.
-                    v = v_div * i
+                    v = yc + v_div * i
                     label = _format_voltage(v)
                     y_ticks.append((label, v))
                 dpg.set_axis_ticks("y_axis", tuple(y_ticks))

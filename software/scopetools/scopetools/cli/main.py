@@ -302,11 +302,9 @@ def cmd_gui(args):
     from scopetools.gui.app import ScopeApp
 
     scope, _ = get_scope(args)
-    showcase = getattr(args, 'showcase', False)
-    dump = getattr(args, 'dump', False)
-    app = ScopeApp(scope, showcase=showcase, showcase_dump=dump)
+    app = ScopeApp(scope, session=not args.no_session)
     try:
-        app.run()
+        app.run(autosetup=not args.no_autosetup)
     finally:
         scope.close()
 
@@ -445,10 +443,8 @@ def main():
     # gui.
     p_gui = subparsers.add_parser("gui", help="Launch oscilloscope GUI")
     add_common_args(p_gui)
-    p_gui.add_argument("--showcase", action="store_true",
-                        help="Showcase mode: auto-cycle through features with banners.")
-    p_gui.add_argument("--dump", action="store_true",
-                        help="With --showcase: save screenshot + data at each step to showcase_dump/.")
+    p_gui.add_argument("--no-autosetup", action="store_true", help="Do not run the autosetup at startup.")
+    p_gui.add_argument("--no-session",   action="store_true", help="Do not restore/save the settings of the last session.")
     p_gui.set_defaults(func=cmd_gui)
 
     # autosetup.

@@ -14,15 +14,20 @@ from scopetools.core.scope_tables import (
 
 # Timebase Panel -----------------------------------------------------------------------------------
 
-SAMPLE_PRESETS = [1000, 5000, 10000, 50000, 100000, 500000, 1000000]
+TARGET_POINTS = 10000    # Points on the screen aimed at.
+MAX_POINTS    = 1000000
 
 class TimebasePanel:
-    """Timebase panel with << / >> step buttons and scope-style display."""
-    def __init__(self, on_changed_callback):
+    """Timebase panel with << / >> step buttons and scope-style display.
+
+    The sample rate is chosen among the ones the device has for the enabled channels (get_rates):
+    the slowest one giving TARGET_POINTS on the screen."""
+    def __init__(self, on_changed_callback, get_rates=None):
         self.on_changed = on_changed_callback
+        self.get_rates  = get_rates if get_rates else (lambda: [BASE_SAMPLE_RATE])
         self._step_index = 15  # Default: 100 us/div.
-        self.n_samples = 10000
-        self.downsampling = 1
+        self.n_samples = TARGET_POINTS
+        self.samplerate = BASE_SAMPLE_RATE
         self._recompute()
 
     @property
@@ -33,13 +38,28 @@ class TimebasePanel:
     def time_div_label(self):
         return TIME_DIV_STEPS[self._step_index][0]
 
+    @property
+    def window(self):
+        return self.time_div * N_DIVS
+
+    @property
+    def downsampling(self):
+        return max(1, int(round(BASE_SAMPLE_RATE / self.samplerate)))
+
     def _recompute(self):
-        total_time = self.time_div * N_DIVS
-        target_samples = 10000
-        raw_samples = BASE_SAMPLE_RATE * total_time
-        self.downsampling = max(1, int(raw_samples / target_samples))
-        effective_rate = BASE_SAMPLE_RATE / self.downsampling
-        self.n_samples = max(1000, min(int(effective_rate * total_time), 1000000))
+        rates  = sorted(self.get_rates())
+        enough = [r for r in rates if r * self.window >= TARGET_POINTS]
+        self.samplerate = enough[0] if enough else rates[-1]
+        self.n_samples  = max(100, min(int(round(self.samplerate * self.window)), MAX_POINTS))
+
+    def refresh(self):
+        """The available rates changed (channels, acquisition mode)."""
+        self._recompute()
+        self._update_display()
+
+    def set_index(self, index):
+        self._step_index = min(max(int(index), 0), len(TIME_DIV_STEPS) - 1)
+        self.refresh()
 
     def create(self, width=210, height=160):
         with dpg.child_window(width=width, height=height):
@@ -80,7 +100,7 @@ class TimebasePanel:
     def _apply(self):
         self._recompute()
         self._update_display()
-        self.on_changed(self.n_samples, self.downsampling)
+        self.on_changed()
 
     def _update_display(self):
         dpg.set_value("tb_timediv_display", f"{self.time_div_label}/div")
@@ -91,7 +111,7 @@ class TimebasePanel:
         elif total >= 1e-6:   t_str = f"Window: {total*1e6:.1f} us"
         else:                 t_str = f"Window: {total*1e9:.1f} ns"
 
-        rate = BASE_SAMPLE_RATE / max(self.downsampling, 1)
+        rate = self.samplerate
         if rate >= 1e9:       r_str = f"{rate/1e9:.1f} GSa/s"
         elif rate >= 1e6:     r_str = f"{rate/1e6:.1f} MSa/s"
         elif rate >= 1e3:     r_str = f"{rate/1e3:.1f} kSa/s"

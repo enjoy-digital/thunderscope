@@ -20,12 +20,12 @@ PROBE_VALUES  = {"1x": 1.0, "10x": 10.0, "100x": 100.0}
 
 class ChannelPanel:
     """Per-channel control panel matching real scope layout."""
-    def __init__(self, ch, color, on_changed_callback, all_panels=None, scope=None):
+    def __init__(self, ch, color, on_changed_callback, all_panels=None, bandwidths=(0,)):
         self.ch = ch
         self.color = color
         self.on_changed = on_changed_callback
         self.all_panels = all_panels  # Ref to dict of all 4 panels (for Solo).
-        self.scope = scope            # Ref to ScopeDriver, for Advanced RF panel.
+        self.bandwidths = [b for b in bandwidths if b]  # MHz (limits; full bandwidth always available).
         self.enabled = (ch == 0)
         self._vdiv_index = 6   # Default: 500 mV/div.
         self.coupling = "dc"
@@ -34,7 +34,6 @@ class ChannelPanel:
         self.probe = 1.0
         self._solo = False
         self._saved_states = None  # Saved enable states before solo.
-        self._rf_panel = None
 
     @property
     def v_div(self):
@@ -92,26 +91,22 @@ class ChannelPanel:
 
             dpg.add_spacer(height=2)
 
-            # Row 3: BWL + Advanced RF + Pos label.
+            # Row 3: Bandwidth limit + offset label.
             with dpg.group(horizontal=True):
                 b = dpg.add_combo(
-                    ["Full BW", "20 MHz"], default_value="Full BW", label="",
-                    tag=f"ch{self.ch}_bwl", callback=self._on_bwl, width=65)
+                    ["Full BW"] + [f"{m} MHz" for m in self.bandwidths], default_value="Full BW", label="",
+                    tag=f"ch{self.ch}_bwl", callback=self._on_bwl, width=75)
                 with dpg.tooltip(b):
                     dpg.add_text("Bandwidth limit")
                 dpg.add_spacer(width=3)
-                rf = dpg.add_button(label="RF", callback=self._on_open_rf, width=26,
-                                    tag=f"ch{self.ch}_rf_btn")
-                with dpg.tooltip(rf):
-                    dpg.add_text("Advanced RF front-end overrides\n"
-                                 "(VGA code, ADC gain stage, raw frontend byte)")
-                dpg.add_spacer(width=3)
-                dpg.add_text("Pos:", color=(100, 100, 100))
+                dpg.add_text("Offset:", color=(100, 100, 100))
 
-            dpg.add_slider_float(
-                label="", default_value=0.0, min_value=-5.0, max_value=5.0,
+            o = dpg.add_input_float(
+                label="", default_value=0.0, step=0.1,
                 tag=f"ch{self.ch}_offset", callback=self._on_offset, width=-1,
-                format="%.2f V")
+                format="%.3f V", on_enter=False)
+            with dpg.tooltip(o):
+                dpg.add_text("Voltage at the center of the screen")
 
         # Set initial visual state.
         self._update_visual_state()
@@ -192,17 +187,32 @@ class ChannelPanel:
         self.on_changed()
 
     def _on_bwl(self, sender, value):
-        self.bwl = "full" if value == "Full BW" else "20mhz"
+        self.bwl = "full" if value == "Full BW" else value.replace(" MHz", "mhz")
         self.on_changed()
 
     def _on_offset(self, sender, value):
         self.offset = value
         self.on_changed()
 
-    def _on_open_rf(self):
-        if self.scope is None:
-            return
-        from scopetools.gui.advanced_rf_panel import AdvancedRFPanel
-        if self._rf_panel is None:
-            self._rf_panel = AdvancedRFPanel(self.scope, self.ch)
-        self._rf_panel.open()
+    # State (presets/session, autosetup).
+
+    def get_state(self):
+        return {"enabled": self.enabled, "vdiv_index": self._vdiv_index, "coupling": self.coupling,
+            "bwl": self.bwl, "probe": self.probe, "offset": self.offset}
+
+    def set_state(self, state):
+        """Applies a state (missing keys are kept) to the panel and its widgets, without callback."""
+        self.enabled     = bool(state.get("enabled", self.enabled))
+        self._vdiv_index = min(max(int(state.get("vdiv_index", self._vdiv_index)), 0), len(VDIV_STEPS) - 1)
+        self.coupling    = str(state.get("coupling", self.coupling)).lower()
+        self.probe       = float(state.get("probe", self.probe))
+        self.offset      = float(state.get("offset", self.offset))
+        bwl = str(state.get("bwl", self.bwl))
+        self.bwl = bwl if bwl == "full" or int(bwl.replace("mhz", "") or 0) in self.bandwidths else "full"
+        dpg.set_value(f"ch{self.ch}_enable", self.enabled)
+        dpg.set_value(f"ch{self.ch}_vdiv_display", f"{self.v_div_label}/div")
+        dpg.set_value(f"ch{self.ch}_coupling", self.coupling.upper())
+        dpg.set_value(f"ch{self.ch}_probe", f"{int(self.probe)}x")
+        dpg.set_value(f"ch{self.ch}_offset", self.offset)
+        dpg.set_value(f"ch{self.ch}_bwl", "Full BW" if self.bwl == "full" else self.bwl.replace("mhz", " MHz"))
+        self._update_visual_state()

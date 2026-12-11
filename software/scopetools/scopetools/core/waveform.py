@@ -220,12 +220,16 @@ class Waveform:
         high_level = vtop - 0.1 * vamp
 
         # Frequency / Period.
+        # Rising crossings of the mid level, with hysteresis (20% of the amplitude) so that the noise
+        # around the level does not add crossings.
         centered = v - mid_level
-        crossings = np.where(np.diff(np.signbit(centered)))[0]
+        hyst  = 0.1 * vamp
+        state = np.where(centered > hyst, 1, np.where(centered < -hyst, -1, 0))
+        known = np.flatnonzero(state)
         rising_crossings = []
-        for c in crossings:
-            if c + 1 < n and centered[c] < 0 and centered[c + 1] >= 0:
-                rising_crossings.append(c)
+        if len(known) >= 2:
+            s_known = state[known]
+            rising_crossings = known[1:][(s_known[:-1] < 0) & (s_known[1:] > 0)]
 
         freq = 0.0
         period = 0.0
