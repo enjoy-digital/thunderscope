@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 
 #
-# This file is part of 360nosc0pe/scope project.
+# This file is part of Thunderscope-LiteX project.
 #
 # Copyright (c) 2021-2025 Florent Kermarrec <florent@enjoy-digital.fr>
 # SPDX-License-Identifier: BSD-2-Clause
@@ -248,7 +248,7 @@ class SignalGenerator:
             # freq = baud rate. config["message"] = text to send.
             if freq <= 0:
                 return np.full_like(t, amp) + offset  # Idle high.
-            message = config.get("message", "Hello 360nosc0pe!")
+            message = config.get("message", "Hello Thunderscope!")
             bit_time = 1.0 / freq
             rise_time = config.get("rise_time", bit_time * 0.05)
             # Build bit sequence: idle, then [start + 8 data + stop] per byte, with gaps.

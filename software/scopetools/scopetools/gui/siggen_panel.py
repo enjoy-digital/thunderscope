@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 
 #
-# This file is part of 360nosc0pe/scope project.
+# This file is part of Thunderscope-LiteX project.
 #
 # Copyright (c) 2021-2025 Florent Kermarrec <florent@enjoy-digital.fr>
 # SPDX-License-Identifier: BSD-2-Clause
@@ -28,9 +28,9 @@ class SigGenPanel:
     Allows direct configuration of signal type, frequency, amplitude,
     and noise per channel, plus signal library preset loading.
     """
-    def __init__(self, scope_driver):
-        self.scope = scope_driver
-        self._has_siggen = hasattr(scope_driver, 'signal_gen')
+    def __init__(self, scope):
+        self.scope = scope
+        self._has_siggen = hasattr(scope, 'signal_gen')
 
     def create(self):
         """Create the signal generator panel (full-width bar above channel panels)."""

@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 
 #
-# This file is part of 360nosc0pe/scope project.
+# This file is part of Thunderscope-LiteX project.
 #
 # Copyright (c) 2021-2025 Florent Kermarrec <florent@enjoy-digital.fr>
 # SPDX-License-Identifier: BSD-2-Clause
 
-import numpy as np
 import dearpygui.dearpygui as dpg
 
 # XY Plot ------------------------------------------------------------------------------------------
@@ -51,7 +50,7 @@ class XYPlot:
                 )
 
             with dpg.plot(label="XY", tag="xy_plot",
-                          height=self._height - 25, width=-1, anti_aliased=True,
+                          height=self._height - 25, width=-1,
                           equal_aspects=True):
                 self.x_axis = dpg.add_plot_axis(dpg.mvXAxis, label="X (V)", tag="xy_x_axis")
                 self.y_axis = dpg.add_plot_axis(dpg.mvYAxis, label="Y (V)", tag="xy_y_axis")

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 
 #
-# This file is part of 360nosc0pe/scope project.
+# This file is part of Thunderscope-LiteX project.
 #
 # Copyright (c) 2021-2025 Florent Kermarrec <florent@enjoy-digital.fr>
 # SPDX-License-Identifier: BSD-2-Clause
@@ -29,7 +29,7 @@ class ZoomPlot:
 
             # Overview plot (compact).
             with dpg.plot(label="Overview", tag="zoom_overview",
-                          height=overview_h, width=-1, anti_aliased=True):
+                          height=overview_h, width=-1):
                 self.ov_x = dpg.add_plot_axis(dpg.mvXAxis, label="Time (us)", tag="zoom_ov_x")
                 self.ov_y = dpg.add_plot_axis(dpg.mvYAxis, label="V", tag="zoom_ov_y")
 
@@ -54,7 +54,7 @@ class ZoomPlot:
 
             # Detail plot (larger).
             with dpg.plot(label="Zoom Detail", tag="zoom_detail",
-                          height=self._detail_h, width=-1, anti_aliased=True):
+                          height=self._detail_h, width=-1):
                 self.det_x = dpg.add_plot_axis(dpg.mvXAxis, label="Time (us)", tag="zoom_det_x")
                 self.det_y = dpg.add_plot_axis(dpg.mvYAxis, label="Voltage (V)", tag="zoom_det_y")
 

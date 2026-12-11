@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 
 #
-# This file is part of 360nosc0pe/scope project.
+# This file is part of Thunderscope-LiteX project.
 #
 # Copyright (c) 2021-2025 Florent Kermarrec <florent@enjoy-digital.fr>
 # SPDX-License-Identifier: BSD-2-Clause
 
-import numpy as np
 import dearpygui.dearpygui as dpg
 
 # Waveform Plot ------------------------------------------------------------------------------------
@@ -56,7 +55,7 @@ class WaveformPlot:
                 dpg.add_theme_color(dpg.mvPlotCol_LegendText, (180, 180, 180), category=dpg.mvThemeCat_Plots)
 
         with dpg.plot(label="", tag="waveform_plot",
-                      height=height, width=-1, anti_aliased=True, no_title=True):
+                      height=height, width=-1, no_title=True):
             dpg.bind_item_theme("waveform_plot", plot_theme)
 
             self.x_axis = dpg.add_plot_axis(dpg.mvXAxis, label="", tag="x_axis")

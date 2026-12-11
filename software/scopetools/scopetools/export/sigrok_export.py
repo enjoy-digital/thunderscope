@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 
 #
-# This file is part of 360nosc0pe/scope project.
+# This file is part of Thunderscope-LiteX project.
 #
 # Copyright (c) 2021-2025 Florent Kermarrec <florent@enjoy-digital.fr>
 # SPDX-License-Identifier: BSD-2-Clause
 
 import zipfile
-import struct
 import io
 
 # Sigrok Export ------------------------------------------------------------------------------------
@@ -30,13 +29,13 @@ def export_sigrok(waveform, path):
         # Metadata.
         meta_lines = [
             "[global]",
-            f"sigrok version=0.5.2",
+            "sigrok version=0.5.2",
             "",
             "[device 1]",
             f"samplerate={int(waveform.sample_rate)} Hz",
             f"total analog={len(channels)}",
-            f"capturefile=analog-1",
-            f"unitsize=4",  # float32
+            "capturefile=analog-1",
+            "unitsize=4",  # float32
             f"total probes={len(channels)}",
         ]
         for i, ch in enumerate(channels):

@@ -1,25 +1,20 @@
 #!/usr/bin/env python3
 
 #
-# This file is part of 360nosc0pe/scope project.
+# This file is part of Thunderscope-LiteX project.
 #
 # Copyright (c) 2021-2025 Florent Kermarrec <florent@enjoy-digital.fr>
 # SPDX-License-Identifier: BSD-2-Clause
 
 """
-Headless showcase test: validates every showcase step's data pipeline
-without the GUI. Each step loads a signal preset, captures, and runs
-the relevant analysis with numerical assertions.
-
-This is the fast feedback loop: runs in <5 seconds, no display needed,
-CI-compatible, and failures show exactly what's wrong.
+Signal presets of the emulator: each one is loaded, captured, and checked with the relevant analysis
+(measurements, FFT, decoders), without the GUI.
 """
 
 import numpy as np
 import pytest
 from scopetools.core.device import open_device
 from scopetools.core.signal_library import apply_library_to_generator, get_library_names
-from scopetools.core.waveform import Waveform
 
 
 @pytest.fixture
@@ -251,9 +246,6 @@ class TestStep15_Chirp:
         s, bus = scope
         # Chirp 1kHz-50kHz: need rate >> 50kHz and enough samples to see the sweep.
         wf = _capture(s, bus, "Frequency Sweep (Chirp)", [0], ds=1000, n=50000)
-        v = wf.voltage(0)
-        # Compare FFT peak of first vs second half.
-        n = len(v)
         _, mag1 = wf.fft(0)  # Full FFT is fine for checking signal exists.
         peak_mag = np.max(mag1[1:])
         noise = np.median(mag1)

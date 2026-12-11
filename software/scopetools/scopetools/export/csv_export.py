@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 
 #
-# This file is part of 360nosc0pe/scope project.
+# This file is part of Thunderscope-LiteX project.
 #
 # Copyright (c) 2021-2025 Florent Kermarrec <florent@enjoy-digital.fr>
 # SPDX-License-Identifier: BSD-2-Clause
@@ -14,7 +14,7 @@ def export_csv(waveform, path):
     """Export waveform data to CSV with metadata header.
 
     Format:
-        # 360nosc0pe Waveform Export
+        # Thunderscope Waveform Export
         # Sample Rate: 1000000000.0 Sa/s
         # CH0: range=10.0V coupling=dc
         Time, CH0, CH1, ...
@@ -25,7 +25,7 @@ def export_csv(waveform, path):
 
     with open(path, "w", newline="") as f:
         # Metadata header.
-        f.write(f"# 360nosc0pe Waveform Export\n")
+        f.write("# Thunderscope Waveform Export\n")
         f.write(f"# Sample Rate: {waveform.sample_rate} Sa/s\n")
         f.write(f"# Samples: {waveform.n_samples}\n")
         for ch in channels:

@@ -11,7 +11,7 @@ import time
 import numpy as np
 import pytest
 
-from scopetools.core.device import open_device, TriggerConfig, EmulatorDevice, software_trigger
+from scopetools.core.device import open_device, TriggerConfig, software_trigger
 from scopetools.core.waveform import Waveform
 
 
@@ -170,6 +170,10 @@ class TestCapture:
         scope.configure_channel(0, range_v=1.0)
         w = scope.capture([0], 400, samplerate=1e9, trigger=TriggerConfig(source=0, level=0.0, mode="normal"))
         assert w.n_samples == 400 and abs(w.trigger_index - 200) <= 1
+
+    def test_untriggered(self, scope):
+        w = scope.capture([0], 2000)
+        assert w.trigger_index is None and w.trigger_time is None
 
     def test_normal_without_trigger(self, scope):
         scope.configure_channel(0, range_v=2.0)

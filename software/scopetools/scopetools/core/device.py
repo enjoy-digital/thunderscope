@@ -15,7 +15,6 @@ Channels are numbered from 0.
 """
 
 import os
-import sys
 import threading
 from dataclasses import dataclass
 
@@ -366,7 +365,7 @@ class ThunderscopeDevice(ScopeDevice):
                 raw_data[ch], infos[ch] = raw, info
             scale = 2 if mode == "peak" else 1
             return Waveform(channels=infos, raw_data=raw_data, sample_rate=w.samplerate*scale,
-                trigger_index=w.trigger_index*scale if w.triggered and not w.forced else None,
+                trigger_index=w.trigger_index*scale if kwargs and w.triggered and not w.forced else None,
                 trigger_fraction=w.trigger_fraction, mode=mode)
 
 # Open ---------------------------------------------------------------------------------------------

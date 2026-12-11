@@ -13,7 +13,6 @@ import dearpygui.dearpygui as dpg
 from scopetools.core.device import TriggerConfig
 from scopetools.core.presets import (DEFAULT_SESSION, get_state_from_gui, apply_state_to_gui, save_session,
     load_session, save_preset, load_preset, list_presets)
-from scopetools.core.scope_tables import VDIV_STEPS
 from scopetools.gui.waveform_plot import WaveformPlot
 from scopetools.gui.fft_plot import FFTPlot
 from scopetools.gui.xy_plot import XYPlot
@@ -123,6 +122,7 @@ class ScopeApp:
         self._is_demo = hasattr(scope, "signal_gen")
         self._session = session
         self._screenshot_counter = 0
+        self.displayed = 0          # Waveforms displayed.
         self._fps_time = time.time()
         self._fps_count = 0
         self._last_count = 0
@@ -606,6 +606,7 @@ class ScopeApp:
             waveform = self.acquire_panel.process(waveform)
             self.current_waveform = waveform
             self._display_waveform(waveform)
+            self.displayed += 1
             r = waveform.sample_rate/1e6
             dpg.set_value("status_text", f"{r:g} MSa/s | {waveform.n_samples} pts"
                 + ("" if waveform.trigger_index is not None or self.capture.request["trigger"] is None else " | Auto (no trigger)"))

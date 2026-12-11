@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
 
-# Tests for core analysis: trigger, acquisition, filters, mask, jitter, correlation,
-# search, trending, anomaly, audio measurements, test sequences, signal library
+# Tests for core analysis: acquisition modes, audio measurements, presets, signal library.
 
 import numpy as np
-import pytest
 from scopetools.core.waveform import Waveform, ChannelInfo
 
 
@@ -116,18 +114,11 @@ class TestSignalLibrary:
 # --- Presets ---
 
 class TestPresets:
-    def test_save_load_preset(self, tmp_path):
-        from scopetools.core.presets import save_preset, load_preset, DEFAULT_SESSION
-        import os
-        os.environ["HOME"] = str(tmp_path)  # Redirect home.
-        # Direct file save.
-        path = str(tmp_path / "test.json")
-        import json
-        with open(path, "w") as f:
-            json.dump(DEFAULT_SESSION, f)
-        with open(path) as f:
-            loaded = json.load(f)
-        assert loaded == DEFAULT_SESSION
+    def test_save_load_preset(self, tmp_path, monkeypatch):
+        import scopetools.core.presets as presets
+        monkeypatch.setattr(presets, "SESSION_DIR", str(tmp_path))
+        monkeypatch.setattr(presets, "PRESETS_DIR", str(tmp_path / "presets"))
+        presets.save_preset("test", presets.DEFAULT_SESSION)
+        assert presets.list_presets() == ["test"]
+        assert presets.load_preset("test") == presets.DEFAULT_SESSION
 
-
-import os

@@ -4,7 +4,6 @@
 # anomaly, audio, search, notebook, filters, decoders, recorder, CLI, SCPI.
 
 import os
-import time
 import numpy as np
 import pytest
 from scopetools.core.waveform import Waveform, ChannelInfo

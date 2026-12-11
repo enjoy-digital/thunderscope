@@ -3,7 +3,6 @@
 import unittest
 
 from scopetools.core.device import open_device
-from scopetools.core.scope_tables import TIME_DIV_STEPS, VDIV_STEPS
 
 
 class AutosetupOnEmulator(unittest.TestCase):

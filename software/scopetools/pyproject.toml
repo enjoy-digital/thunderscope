@@ -1,0 +1,23 @@
+[build-system]
+requires      = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name            = "scopetools"
+version         = "0.2"
+description     = "Oscilloscope application (GUI, command line, decoders, exports) of Thunderscope-LiteX"
+license         = {text = "BSD-2-Clause"}
+requires-python = ">=3.8"
+dependencies    = ["numpy"]
+
+[project.optional-dependencies]
+gui  = ["dearpygui"]
+plot = ["matplotlib"]
+full = ["dearpygui", "matplotlib"]
+test = ["pytest"]
+
+[project.scripts]
+scope = "scopetools.cli.main:main"
+
+[tool.setuptools.packages.find]
+include = ["scopetools*"]

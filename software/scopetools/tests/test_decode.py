@@ -3,7 +3,6 @@
 # Tests for scopetools.decode (UART, SPI, I2C)
 
 import numpy as np
-import pytest
 from scopetools.decode.uart import decode_uart, auto_detect_baud, format_decoded
 from scopetools.decode.spi import decode_spi, format_spi
 from scopetools.decode.i2c import decode_i2c, format_i2c

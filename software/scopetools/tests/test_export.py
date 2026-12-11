@@ -3,7 +3,6 @@
 # Tests for scopetools.export (all formats + load roundtrip)
 
 import os
-import tempfile
 import numpy as np
 import pytest
 from scopetools.core.waveform import Waveform, ChannelInfo

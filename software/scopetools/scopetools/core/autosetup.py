@@ -28,7 +28,7 @@ _NO_SIGNAL_CODES = 3
 
 @dataclass
 class AutosetupResult:
-    """Outcome of a single ``ScopeDriver.autosetup(...)`` run."""
+    """Outcome of a single ``ScopeDevice.autosetup(...)`` run."""
     channels: List[int]
     vdiv_index: Dict[int, int] = field(default_factory=dict)
     vdiv_v: Dict[int, float] = field(default_factory=dict)
