@@ -29,7 +29,7 @@ def app(request):
     scope.close()
 
 
-def _run(app, duration=0.3, until=None):
+def _run(app, duration=0.3, until=None, expected=()):
     """Runs the GUI; returns the status texts seen."""
     seen, t0 = set(), time.time()
     while time.time() - t0 < duration:
@@ -38,7 +38,7 @@ def _run(app, duration=0.3, until=None):
         seen.add(dpg.get_value("message_text"))
         if until is not None and until():
             break
-    errors = [s for s in seen if "error" in s.lower() or "failed" in s.lower()]
+    errors = [s for s in seen if ("error" in s.lower() or "failed" in s.lower()) and not s.startswith(tuple(expected) or "\0")]
     assert not errors, errors
     return seen
 
@@ -329,3 +329,54 @@ def test_filter_harmonics_spectrogram_correlation(app):
     app._on_filter_changed()
     v2 = app.current_waveform.voltage(0)
     assert (v2.max() - v2.min()) > 0.8*(v0.max() - v0.min())
+
+
+def test_mask_search_anomaly_alerts(app):
+    if app.scope.name != "thunderscope":
+        pytest.skip("needs a noise-free repeatable signal (simulated device)")
+    app._on_run()
+    _captures(app, 3)
+
+    # Mask from the current waveform: the same signal passes; with a filter changing it, it fails
+    # and "stop on fail" stops the acquisition.
+    app.mask_panel._on_enable(None, True)
+    assert app.mask_panel.set_reference(app.current_waveform)
+    _captures(app, 10)
+    tester = app.mask_panel.tester
+    assert tester.passed >= 10 and tester.failed == 0
+    assert len(dpg.get_value("series_mask_upper")[0]) > 100      # Drawn on the time view.
+    app.mask_panel._on_stop(None, True)
+    w = app.current_waveform
+    app.filter_panel.set_state({**app.filter_panel.get_state(), "enabled": True, "kind": "highpass",
+        "cutoff_hz": min(20*w.measure(0)["Freq"], w.sample_rate/4)})
+    _run(app, 3.0, until=lambda: not app.running, expected=["Mask test failed"])
+    assert not app.running and tester.failed >= 1
+    assert "Mask test failed" in dpg.get_value("message_text")
+    app.filter_panel.set_state({**app.filter_panel.get_state(), "enabled": False})
+    app.mask_panel._on_enable(None, False)
+    app._notify("")
+
+    # Search: rising edges of the waveform, marked on the time view; selecting one moves the cursor.
+    app.search_panel.set_state({**app.search_panel.get_state(), "enabled": True, "kind": "rising", "auto": True})
+    app._on_run()
+    _captures(app, 5)
+    w = app.current_waveform
+    expected = w.measure(0)["Freq"]*w.duration
+    assert abs(len(app.search_panel.result) - expected) <= 1
+    assert len(dpg.get_value("series_marks")[0]) == min(len(app.search_panel.result), 500)   # Marks are limited.
+    app._on_stop()
+    _run(app, 0.3)
+    app.search_panel._on_next()
+    assert dpg.get_value("cursor_a") == pytest.approx((app.search_panel.selected_time() - app._t0)*1e6)
+
+    # Anomaly detection: learns, then no alarm on the same signal.
+    app.anomaly_panel._on_enable(None, True)
+    app._on_run()
+    _captures(app, app.anomaly_panel.detector.n_learn + 30, timeout=20.0)
+    assert app.anomaly_panel.detector.n_anomalies == 0
+
+    # Alert on a limit that the signal exceeds.
+    app.alert_panel.set_state({"enabled": True, "rules": []})
+    app.alert_panel.add_rule(channel=0, parameter="Vpp", condition=">", limit=0.01, hold=2)
+    _captures(app, 6)
+    assert app.alert_panel.active

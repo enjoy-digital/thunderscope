@@ -9,6 +9,7 @@ import queue
 import threading
 import time
 
+import numpy as np
 import dearpygui.dearpygui as dpg
 
 from scopetools.core.device import TriggerConfig
@@ -42,6 +43,10 @@ from scopetools.gui.filter_panel import FilterPanel
 from scopetools.gui.harmonics_plot import HarmonicsPlot
 from scopetools.gui.spectrogram_plot import SpectrogramPlot
 from scopetools.gui.correlation_panel import CorrelationPanel
+from scopetools.gui.mask_panel import MaskPanel
+from scopetools.gui.search_panel import SearchPanel
+from scopetools.gui.anomaly_panel import AnomalyPanel
+from scopetools.gui.alert_panel import AlertPanel
 
 # Scope GUI Application ---------------------------------------------------------------------------
 
@@ -182,6 +187,7 @@ class ScopeApp:
         self._task_done = None
         self._request_id = 0
         self._unfiltered = None     # Last live waveform before the digital filter.
+        self._t0 = 0.0              # Time origin (trigger) of the waveform on the screen (s from its start).
         # Registries filled by _setup_gui():
         self.views  = {}            # {plot tab label: view}: update(waveform) when visible.
         self.panels = []            # Panels: update(waveform) for each displayed waveform.
@@ -359,6 +365,20 @@ class ScopeApp:
                         dpg.add_spacer(width=3)
                         self.counter_panel = CounterPanel()
                         self.counter_panel.create(width=340, height=CTRL_H)
+                with dpg.tab(label="Search"):
+                    with dpg.group(horizontal=True):
+                        self.search_panel = SearchPanel(CHANNEL_COLORS, on_select=self._on_search_select)
+                        self.search_panel.create(width=560, height=CTRL_H)
+                with dpg.tab(label="Pass/Fail"):
+                    with dpg.group(horizontal=True):
+                        self.mask_panel = MaskPanel(CHANNEL_COLORS)
+                        self.mask_panel.create(width=440, height=CTRL_H)
+                        dpg.add_spacer(width=3)
+                        self.anomaly_panel = AnomalyPanel(CHANNEL_COLORS, on_select=self._on_anomaly_select)
+                        self.anomaly_panel.create(width=440, height=CTRL_H)
+                        dpg.add_spacer(width=3)
+                        self.alert_panel = AlertPanel(CHANNEL_COLORS)
+                        self.alert_panel.create(width=560, height=CTRL_H)
                 with dpg.tab(label="Analysis"):
                     with dpg.group(horizontal=True, tag="analysis_group"):
                         self.jitter_panel = JitterPanel(CHANNEL_COLORS)
@@ -381,9 +401,11 @@ class ScopeApp:
                         self.export_panel = ExportPanel(self._get_waveform, self._load_waveform)
                         self.export_panel.create(width=260, height=CTRL_H)
             self.panels += [self.measurements_panel, self.spectral_panel, self.counter_panel, self.power_panel,
-                self.jitter_panel, self.correlation_panel]
+                self.jitter_panel, self.correlation_panel, self.search_panel, self.alert_panel]
+            # (The mask and the anomaly detection count the live waveforms only: see _update().)
             self.live   += [self.logger_panel]
-            self.state_panels.update(filter=self.filter_panel, correlation=self.correlation_panel, jitter=self.jitter_panel, power=self.power_panel, recorder=self.recorder_panel, logger=self.logger_panel)
+            self.state_panels.update(mask=self.mask_panel, search=self.search_panel, anomaly=self.anomaly_panel,
+                alerts=self.alert_panel, filter=self.filter_panel, correlation=self.correlation_panel, jitter=self.jitter_panel, power=self.power_panel, recorder=self.recorder_panel, logger=self.logger_panel)
 
             # Status bar.
             with dpg.group(horizontal=True):
@@ -695,7 +717,21 @@ class ScopeApp:
             self.spectrogram_plot.update(waveform, t0=t0) # Same time origin as the time view.
         for panel in self.panels:
             panel.update(waveform)
+        self.waveform_plot.update_mask(waveform, *self.mask_panel.bounds(waveform), t0=t0)
+        self.waveform_plot.update_marks((np.asarray(self.search_panel.marks()) - t0)*1e6)
+        self._t0 = t0
         self.waveform_plot.update_decode_overlay(self.decode_panel.decode(waveform, t0=t0))
+
+    def _on_search_select(self, time_s):
+        """Event selected in the search panel: the first cursor goes on it."""
+        if time_s is not None:
+            self.waveform_plot.set_cursor((time_s - self._t0)*1e6)
+
+    def _on_anomaly_select(self, waveform):
+        """Anomalous waveform selected: shown instead of the live ones."""
+        if waveform is not None:
+            self._on_stop()
+            self._show_history(waveform)
 
     def _on_filter_changed(self, *args):
         """Stopped: the waveform on the screen is filtered again with the new settings."""
@@ -767,9 +803,14 @@ class ScopeApp:
             if self.recorder_panel.browsing:
                 return # Looking at the history: the live waveforms are not shown (nor recorded).
             self.recorder_panel.update(waveform)
+            self.mask_panel.update(waveform)
+            self.anomaly_panel.update(waveform)
             self.current_waveform = waveform
             self._display_waveform(waveform)
             self.displayed += 1
+            if self.mask_panel.stop_requested and self.running:
+                self._on_stop()
+                self._notify("Mask test failed: stopped")
             r = waveform.sample_rate/1e6
             dpg.set_value("status_text", f"{r:g} MSa/s | {waveform.n_samples} pts | "
                 + ("Trig'd" if waveform.trigger_index is not None else ("Forced" if trigger is None else "Auto")))

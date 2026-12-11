@@ -6,6 +6,8 @@
 # Copyright (c) 2021-2025 Florent Kermarrec <florent@enjoy-digital.fr>
 # SPDX-License-Identifier: BSD-2-Clause
 
+import warnings
+
 import numpy as np
 import dearpygui.dearpygui as dpg
 
@@ -86,6 +88,13 @@ class WaveformPlot:
                         dpg.add_theme_color(dpg.mvPlotCol_Line,
                             (160, 160, 160, 80), category=dpg.mvThemeCat_Plots)
                 dpg.bind_item_theme(tag, theme)
+
+            # --- Marks of the events found by the search ---
+            dpg.add_inf_line_series([], parent=self.y_axis, tag="series_marks")
+            with dpg.theme() as theme:
+                with dpg.theme_component(dpg.mvInfLineSeries):
+                    dpg.add_theme_color(dpg.mvPlotCol_Line, (255, 255, 255, 70), category=dpg.mvThemeCat_Plots)
+            dpg.bind_item_theme("series_marks", theme)
 
             # --- Mask bounds ---
             for bound in ("upper", "lower"):
@@ -343,17 +352,37 @@ class WaveformPlot:
             else:
                 dpg.set_value(tag, [[], []])
 
-    def update_mask(self, waveform, upper, lower):
+    def update_mask(self, waveform, upper, lower, t0=0.0):
+        """Mask envelope (volts per sample of the waveform, NaN where not tested)."""
         if upper is None or lower is None or waveform is None:
             dpg.set_value("series_mask_upper", [[], []])
             dpg.set_value("series_mask_lower", [[], []])
             return
-        time_us = waveform.time_axis * 1e6
-        n = min(len(time_us), len(upper))
+        time_us = (waveform.time_axis - t0) * 1e6
+        n = min(len(time_us), len(upper), len(lower))
         stride = max(1, n // MAX_DISPLAY_POINTS)
-        t = time_us[:n:stride].tolist()
-        dpg.set_value("series_mask_upper", [t, upper[:n:stride].tolist()])
-        dpg.set_value("series_mask_lower", [t, lower[:n:stride].tolist()])
+        t = time_us[:n:stride]
+        # The envelope keeps its extremes when decimated; points not tested are not drawn.
+        m = len(t)
+        def reduce(values, function):
+            v = np.asarray(values[:n], dtype=np.float64)
+            pad = np.full(m*stride - n, np.nan) if m*stride > n else np.empty(0)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning) # Groups of NaN only.
+                return function(np.concatenate((v, pad)).reshape(m, stride), axis=1)
+        up, lo = reduce(upper, np.nanmax), reduce(lower, np.nanmin)
+        keep = np.isfinite(up) & np.isfinite(lo)
+        dpg.set_value("series_mask_upper", [t[keep].tolist(), up[keep].tolist()])
+        dpg.set_value("series_mask_lower", [t[keep].tolist(), lo[keep].tolist()])
+
+    def update_marks(self, times_us):
+        """Vertical marks (events found by the search)."""
+        dpg.set_value("series_marks", [list(times_us)])
+
+    def set_cursor(self, time_us):
+        """Moves the first time cursor (to a selected event)."""
+        dpg.set_value("cursor_a", time_us)
+        self._on_cursor_moved(None, None)
 
     def update_decode_overlay(self, annotations):
         """Show decoded protocol bytes/frames as annotations on the waveform.
