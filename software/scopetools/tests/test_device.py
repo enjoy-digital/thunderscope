@@ -6,6 +6,7 @@
 import os
 import socket
 import subprocess
+import threading
 import time
 
 import numpy as np
@@ -203,3 +204,69 @@ class TestSoftwareTrigger:
         assert len(events) == 20 # One per period, in spite of the noise around the level.
         events = software_trigger(w, TriggerConfig(type="both", level=0.0, hysteresis=0.2))
         assert len(events) in (39, 40)
+
+
+class TestSlowAndAbort:
+    """Captures longer than the timeouts (real-time simulated device)."""
+    @pytest.fixture
+    def slow(self):
+        try:
+            s = open_device("sim:signal=square,freq=50,realtime=1")
+        except (ImportError, OSError) as e:
+            pytest.skip(f"libthunderscope not available: {e}")
+        yield s
+        s.close()
+
+    def test_trigger_after_pretrigger(self, slow):
+        # 0.2s window, trigger at the center: the 0.1s before the trigger must be recorded first, the
+        # timeouts (trigger and auto) count from there.
+        slow.configure_channel(0, range_v=1.0)
+        rate = slow.pick_samplerate(10000 / 0.2)
+        for mode in ("normal", "auto"):
+            w = slow.capture([0], int(0.2 * rate), samplerate=rate, timeout=0.25,
+                trigger=TriggerConfig(source=0, level=0.0, mode=mode, position=0.5))
+            assert w is not None and w.trigger_index is not None, mode
+            assert abs(w.trigger_index - w.n_samples // 2) <= 1
+
+    def test_abort(self, slow):
+        slow.configure_channel(0, range_v=1.0)
+        timer = threading.Timer(0.2, slow.abort)
+        timer.start()
+        t0 = time.time()
+        w = slow.capture([0], 10000, samplerate=slow.pick_samplerate(1000), timeout=20.0,
+            trigger=TriggerConfig(source=0, level=100.0, mode="normal"))
+        assert w is None and time.time() - t0 < 2.0
+        assert slow.capture([0], 1000) is None         # Until cleared.
+        slow.clear_abort()
+        assert slow.capture([0], 1000) is not None
+
+
+class TestRemoteRecovery:
+    def test_reconnect(self, bridge):
+        scope = open_device(bridge)
+        try:
+            scope.configure_channel(0, range_v=1.0, offset_v=0.1)
+            before = scope.capture([0], 2000).voltage(0).mean()
+            scope.scpi.shutdown(socket.SHUT_RDWR)       # Connection lost.
+            with pytest.raises(IOError):
+                scope.capture([0], 2000)
+            w = scope.capture([0], 2000)                # Reconnected, settings sent again.
+            assert w is not None and abs(w.channels[0].offset_v - 0.1) < 0.02
+            assert abs(w.voltage(0).mean() - before) < 0.02
+            assert scope.info()["temperature"] > 0
+        finally:
+            scope.close()
+
+    def test_abort(self, bridge):
+        scope = open_device(bridge)
+        try:
+            scope.configure_channel(0, range_v=1.0)
+            timer = threading.Timer(0.2, scope.abort)
+            timer.start()
+            t0 = time.time()
+            w = scope.capture([0], 2000, timeout=20.0, trigger=TriggerConfig(source=0, level=100.0, mode="normal"))
+            assert w is None and time.time() - t0 < 2.0
+            scope.clear_abort()
+            assert scope.capture([0], 2000) is not None
+        finally:
+            scope.close()

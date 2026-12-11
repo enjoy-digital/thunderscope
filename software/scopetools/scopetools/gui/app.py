@@ -4,6 +4,7 @@
 # Copyright (c) 2021-2026 Florent Kermarrec <florent@enjoy-digital.fr>
 # SPDX-License-Identifier: BSD-2-Clause
 
+import os
 import queue
 import threading
 import time
@@ -47,64 +48,103 @@ CTRL_H   = 130   # Control panels.
 # Capture Thread -----------------------------------------------------------------------------------
 
 class CaptureThread(threading.Thread):
-    """Captures in the background so that the GUI never waits for the device.
+    """Everything that talks to the device while running, so that the GUI never waits for it.
 
-    The GUI gives it a request (channels, samples, rate, mode, trigger) and reads the latest
-    waveform; older ones not displayed in time are dropped."""
+    The GUI gives it a request (an id, the settings of the channels and the arguments of the capture)
+    and reads the latest waveform with the id of its request; waveforms not displayed in time are
+    dropped. The channels are configured here (a relay change takes time) and the device information
+    (temperature) is read here."""
+    INFO_PERIOD = 2.0
+
     def __init__(self, scope):
         threading.Thread.__init__(self, daemon=True)
         self.scope    = scope
-        self.request  = None            # dict of ScopeDevice.capture() arguments, replaced by the GUI.
+        self.request  = None            # (id, {ch: configure_channel() arguments}, capture() arguments).
         self.running  = False           # Captures while True.
         self.single   = False           # Stops after one waveform.
         self.paused   = threading.Event()  # Set: the device is left to someone else (autosetup...).
-        self.idle     = threading.Event()  # Set while no capture is in progress.
+        self.idle     = threading.Event()  # Set while the device is not used here.
         self.idle.set()
         self.waveforms = queue.Queue(maxsize=1)
         self.state    = "stopped"       # "stopped", "running", "waiting" (for a trigger), "error".
         self.error    = None
         self.count    = 0               # Captured waveforms.
-        self._stop    = False
+        self.info     = {}              # Last ScopeDevice.info().
+        self.channels = {}              # {ch: actual ChannelInfo} of the last request applied.
+        self._info_time = 0.0
+        self._quit    = False
+
+    def start_capture(self, single=False):
+        self.scope.clear_abort()
+        self.single  = single
+        self.error   = None
+        self.state   = "running"
+        self.running = True
+
+    def stop_capture(self):
+        """Also interrupts the capture in progress (which can wait long for a trigger)."""
+        self.running = False
+        self.scope.abort()
 
     def stop(self):
-        self._stop = True
+        self._quit = True
+        self.stop_capture()
 
     def pause(self):
-        """Stops capturing and waits for the capture in progress."""
+        """Leaves the device: the capture in progress is interrupted (wait for `idle` from the
+        thread that needs the device, not from the GUI)."""
         self.paused.set()
-        self.idle.wait(5.0)
+        self.scope.abort()
 
     def resume(self):
         self.paused.clear()
 
+    def _read_info(self):
+        now = time.time()
+        if now - self._info_time >= self.INFO_PERIOD:
+            self._info_time = now
+            try:
+                self.info = self.scope.info()
+            except Exception:
+                pass
+
     def run(self):
-        while not self._stop:
-            request = self.request
-            if not self.running or self.paused.is_set() or request is None:
-                if self.state != "error":
-                    self.state = "stopped" if not self.running else self.state
+        while not self._quit:
+            if self.paused.is_set():
                 time.sleep(0.01)
                 continue
             self.idle.clear()
             try:
-                waveform = self.scope.capture(timeout=0.25, **request)
-            except Exception as e:
-                self.error, self.state, self.running = e, "error", False
+                self._read_info()
+                request = self.request
+                if not self.running or request is None:
+                    if self.state != "error":
+                        self.state = "stopped"
+                    self.idle.set()
+                    time.sleep(0.01)
+                    continue
+                request_id, settings, capture = request
+                try:
+                    self.channels = {ch: self.scope.configure_channel(ch, **kwargs) for ch, kwargs in settings.items()}
+                    waveform = self.scope.capture(timeout=0.25, **capture)
+                except Exception as e:
+                    self.error, self.state, self.running = e, "error", False
+                    continue
+                if waveform is None:
+                    if self.running and not self.paused.is_set():
+                        self.state = "waiting"
+                    continue
+                self.state  = "running"
+                self.count += 1
+                if self.single:
+                    self.running = False
+                try:
+                    self.waveforms.get_nowait() # Drop the one the GUI did not take.
+                except queue.Empty:
+                    pass
+                self.waveforms.put((request_id, waveform))
+            finally:
                 self.idle.set()
-                continue
-            self.idle.set()
-            if waveform is None:
-                self.state = "waiting"
-                continue
-            self.state  = "running"
-            self.count += 1
-            if self.single:
-                self.running = False
-            try:
-                self.waveforms.get_nowait() # Drop the one the GUI did not take.
-            except queue.Empty:
-                pass
-            self.waveforms.put(waveform)
 
 # Scope App ----------------------------------------------------------------------------------------
 
@@ -130,6 +170,8 @@ class ScopeApp:
         self._task = None           # Background task on the device (autosetup, calibration).
         self._task_result = None
         self._task_done = None
+        self._request_id = 0
+        self._message = ("", 0.0)   # Message (error, note) held in the toolbar, and until when.
 
     @property
     def running(self):
@@ -191,7 +233,7 @@ class ScopeApp:
 
                 dpg.add_text(" | ", color=(30, 30, 40))
                 dpg.add_checkbox(label="Fit", default_value=False, tag="cb_autofit",
-                                 callback=lambda s, v: self.waveform_plot.set_auto_fit(v))
+                                 callback=lambda s, v: self._set_fit(v))
                 dpg.add_checkbox(label="Persist", default_value=False, tag="cb_persist",
                                  callback=lambda s, v: self.waveform_plot.set_persistence(v))
 
@@ -205,14 +247,17 @@ class ScopeApp:
                     dpg.add_text("Offset self-calibration (inputs open or grounded;\na few minutes on the board)")
 
                 dpg.add_text(" | ", color=(30, 30, 40))
-                dpg.add_text("Thunderscope", color=(55, 120, 230))
+                dpg.add_text("STOP", tag="run_state", color=(200, 70, 70))
                 dpg.add_spacer(width=8)
                 dpg.add_text("", tag="status_text", color=(110, 110, 110))
+                dpg.add_spacer(width=8)
+                dpg.add_text("", tag="message_text", color=(255, 150, 60))
 
             # Plots.
             with dpg.tab_bar(tag="plot_tabs"):
                 with dpg.tab(label="Time"):
                     self.waveform_plot = WaveformPlot(CHANNEL_COLORS)
+                    self.waveform_plot.on_trigger_level = self._on_trigger_dragged
                     self.waveform_plot.create(height=PLOT_H)
                 with dpg.tab(label="FFT"):
                     self.fft_plot = FFTPlot(CHANNEL_COLORS)
@@ -240,7 +285,8 @@ class ScopeApp:
                 for ch in range(4):
                     self.channel_panels[ch] = ChannelPanel(
                         ch, CHANNEL_COLORS[ch], self._on_channel_changed,
-                        all_panels=self.channel_panels, bandwidths=self.scope.bandwidths)
+                        all_panels=self.channel_panels, bandwidths=self.scope.bandwidths,
+                        max_range=self._max_range())
                     self.channel_panels[ch].create(width=210, height=CTRL_H)
                     dpg.add_spacer(width=2)
                 dpg.add_spacer(width=4)
@@ -317,8 +363,8 @@ class ScopeApp:
 
     def _on_key_f(self):
         v = not self.waveform_plot.auto_fit
-        self.waveform_plot.set_auto_fit(v)
         dpg.set_value("cb_autofit", v)
+        self._set_fit(v)
 
     def _on_key_p(self):
         v = not self.waveform_plot.persistence
@@ -329,26 +375,34 @@ class ScopeApp:
 
     def _on_run(self):
         self._update_request()
-        self.capture.single  = False
-        self.capture.state   = "running"
-        self.capture.running = True
-        dpg.configure_item("btn_run", label=" RUN ")
+        self.capture.start_capture()
 
     def _on_stop(self):
-        self.capture.running = False
-        dpg.configure_item("btn_run", label=" Run ")
+        self.capture.stop_capture()
 
     def _on_single(self):
         self._update_request()
-        self.capture.single  = True
-        self.capture.state   = "running"
-        self.capture.running = True
+        self.capture.start_capture(single=True)
 
     def _on_force(self):
         self._update_request(force=True)
-        self.capture.single  = True
-        self.capture.state   = "running"
-        self.capture.running = True
+        self.capture.start_capture(single=True)
+
+    def _set_fit(self, enabled):
+        self.waveform_plot.set_auto_fit(enabled)
+        if not enabled:
+            self._update_axes()
+
+    def _notify(self, text, duration=6.0):
+        """Message that stays in the toolbar (the status line changes with each waveform)."""
+        self._message = (text, time.time() + duration)
+        dpg.set_value("message_text", text)
+
+    def _max_range(self):
+        try:
+            return max(self.scope.ranges())
+        except Exception:
+            return None
 
     # ---- Background tasks on the device (autosetup, calibration) ----
 
@@ -358,21 +412,24 @@ class ScopeApp:
         was_running = self.running
         self.capture.pause()
         self._task_result = None
-        dpg.set_value("status_text", f"{name}...")
+        self._notify(f"{name}...", duration=3600)
 
         def worker():
             try:
+                self.capture.idle.wait(15.0)
+                self.scope.clear_abort()
                 self._task_result = (function(), None)
             except Exception as e:
                 self._task_result = (None, e)
 
         def finish(result, error):
-            if error is not None:
-                dpg.set_value("status_text", f"{name} failed: {error}")
-            else:
-                done(result)
             self.capture.resume()
-            if was_running:
+            if error is not None:
+                self._notify(f"{name} failed: {error}", duration=15)
+            else:
+                self._notify("")
+                done(result)
+            if was_running or (error is None and name == "Auto"):
                 self._on_run()
 
         self._task_done = finish
@@ -394,44 +451,49 @@ class ScopeApp:
         self._on_channel_changed()
         self.timebase_panel.set_index(result.timebase_index)
         self._on_timebase_changed()
-        dpg.set_value("status_text", result.summary())
-        self._on_run()
+        self._notify(result.summary())
 
     def _on_calibrate(self):
         self._start_task("Calibration", self.scope.calibrate,
-            lambda result: (self._on_channel_changed(), dpg.set_value("status_text", "Calibrated")))
+            lambda result: (self._on_channel_changed(), self._notify("Calibrated")))
 
     # ---- Settings ----
 
     def _on_default_setup(self):
         apply_state_to_gui(self, DEFAULT_SESSION)
-        dpg.set_value("status_text", "Default")
+        self._notify("Default settings")
 
     def _on_save_preset(self):
         name = f"preset_{int(time.time())}"
-        save_preset(name, get_state_from_gui(self))
-        dpg.set_value("status_text", f"Saved: {name}")
+        try:
+            self._notify(f"Saved: {save_preset(name, get_state_from_gui(self))}")
+        except OSError as e:
+            self._notify(f"Save failed: {e}")
 
     def _on_load_preset(self):
         presets = list_presets()
         if not presets:
-            dpg.set_value("status_text", "No presets")
+            self._notify("No preset saved")
             return
-        apply_state_to_gui(self, load_preset(presets[-1]))
-        dpg.set_value("status_text", f"Loaded: {presets[-1]}")
+        previous = get_state_from_gui(self)
+        try:
+            apply_state_to_gui(self, load_preset(presets[-1]))
+            self._notify(f"Loaded: {presets[-1]}")
+        except Exception as e: # Corrupted file, or of another version.
+            apply_state_to_gui(self, previous)
+            self._notify(f"Load of {presets[-1]} failed: {e}")
 
     def _on_screenshot(self):
-        self._screenshot_counter += 1
-        fn = f"scope_{self._screenshot_counter:03d}.png"
+        fn = os.path.abspath(time.strftime("scope_%Y%m%d_%H%M%S.png"))
         try:
             dpg.output_frame_buffer(fn)
-            dpg.set_value("status_text", f"Snap: {fn}")
+            self._notify(f"Screenshot: {fn}")
         except Exception:
             try:
                 self._screenshot_mpl(fn)
-                dpg.set_value("status_text", f"Snap: {fn}")
+                self._notify(f"Screenshot: {fn}")
             except Exception as e:
-                dpg.set_value("status_text", f"Snap failed: {e}")
+                self._notify(f"Screenshot failed: {e}")
 
     def _screenshot_mpl(self, fn):
         import matplotlib; matplotlib.use("Agg")
@@ -453,7 +515,7 @@ class ScopeApp:
         return self.scope.samplerates(max(len(self.active_channels), 1), mode)
 
     def _update_request(self, force=False):
-        """Capture request from the current settings."""
+        """Request for the capture thread, from the current settings."""
         tb   = self.timebase_panel
         mode = self.acquire_panel.processor.device_mode
         n, rate = tb.n_samples, tb.samplerate
@@ -464,29 +526,36 @@ class ScopeApp:
                 rate = self.scope.pick_samplerate(1e9/ds, len(self.active_channels), mode)
             if ns is not None:
                 n = ns
-        trigger = None
-        t = self.trigger_panel.trigger
-        if not force and t.source in self.active_channels:
-            trigger = TriggerConfig(**t.__dict__)
-        self.capture.request = dict(channels=list(self.active_channels), n_samples=n, samplerate=rate, mode=mode,
-            trigger=trigger)
+        settings = {}
+        for ch in self.active_channels:
+            p = self.channel_panels[ch]
+            settings[ch] = dict(range_v=p.range_v, coupling=p.coupling, bwl=p.bwl, offset_v=p.offset, probe=p.probe)
+        trigger = None if force else TriggerConfig(**self.trigger_panel.trigger.__dict__)
+        self._request_id += 1
+        self.capture.request = (self._request_id, settings, dict(channels=list(self.active_channels), n_samples=n,
+            samplerate=rate, mode=mode, trigger=trigger))
 
     def _on_channel_changed(self):
         self.active_channels = [ch for ch in range(4) if self.channel_panels[ch].enabled]
         if not self.active_channels:
             self.active_channels = [0]
             self.channel_panels[0].set_state({"enabled": True})
-        try:
-            for ch in self.active_channels:
-                p = self.channel_panels[ch]
-                self.scope.configure_channel(ch, range_v=p.range_v*p.probe, coupling=p.coupling, bwl=p.bwl,
-                    offset_v=p.offset, probe=p.probe)
-        except Exception as e:
-            dpg.set_value("status_text", f"Configure failed: {e}")
-            return
+        # The trigger needs an enabled channel.
+        if self.trigger_panel.trigger.source not in self.active_channels:
+            self.trigger_panel.set_state({"source": self.active_channels[0]})
+            self._notify(f"Trigger source: CH{self.active_channels[0] + 1}")
         self.acquire_panel.processor.reset()
         self.timebase_panel.refresh() # The rates depend on the number of channels.
         self._on_timebase_changed()
+
+    def _check_actual_settings(self):
+        """Offsets limited by the device come back to the panels (the screen would show nothing)."""
+        for ch, info in list(self.capture.channels.items()):
+            p = self.channel_panels[ch]
+            if p.enabled and abs(info.offset_v - p.offset) > 0.05*max(p.range_v, info.range_v):
+                p.set_state({"offset": float(info.offset_v)})
+                self._notify(f"CH{ch + 1} offset limited to {info.offset_v:.3g} V")
+                self._on_timebase_changed()
 
     def _update_axes(self):
         td  = self.timebase_panel.time_div
@@ -494,8 +563,8 @@ class ScopeApp:
         # The vertical axis is in volts and shared: it covers the range of every enabled channel
         # (with the scale of the first one only, the others were cut by the screen).
         panels = [self.channel_panels[ch] for ch in self.active_channels]
-        lo = min(p.offset - p.range_v*p.probe/2 for p in panels)
-        hi = max(p.offset + p.range_v*p.probe/2 for p in panels)
+        lo = min(p.offset - p.range_v/2 for p in panels)
+        hi = max(p.offset + p.range_v/2 for p in panels)
         self.waveform_plot.set_axis_limits(x_min_us=-pre*1e6, x_max_us=(self.timebase_panel.window - pre)*1e6,
             y_range_v=hi - lo, y_center_v=(hi + lo)/2, time_div_s=td, v_div=(hi - lo)/8)
         self.waveform_plot.set_trigger_level(self.trigger_panel.trigger.level)
@@ -505,7 +574,14 @@ class ScopeApp:
         self._update_request()
 
     def _on_trigger_changed(self):
+        if self.trigger_panel.trigger.source not in self.active_channels:
+            self.trigger_panel.set_state({"source": self.active_channels[0]})
+            self._notify(f"Trigger source: CH{self.active_channels[0] + 1} (the other channel is off)")
         self._update_axes()
+        self._update_request()
+
+    def _on_trigger_dragged(self, level):
+        self.trigger_panel.set_state({"level": float(level)})
         self._update_request()
 
     def _on_acquire_changed(self):
@@ -519,7 +595,7 @@ class ScopeApp:
         self._on_stop()
         self.current_waveform = waveform
         self._display_waveform(waveform)
-        dpg.set_value("status_text", f"Loaded: {waveform}")
+        self._notify(f"Loaded: {waveform}")
 
     # ---- Info bar ----
 
@@ -551,7 +627,7 @@ class ScopeApp:
         self.waveform_plot.update(waveform, math_data, t0=t0)
         self.waveform_plot.update_info_bar(
             self.channel_panels, self._get_timebase_str(), self._get_trigger_str())
-        self.waveform_plot.update_references(self.reference_panel.get_visible_refs())
+        self.waveform_plot.update_references(self.reference_panel.get_visible_refs(), t0=t0)
 
         # Only the visible plot is updated.
         if   tab == "FFT":     self.fft_plot.update(waveform)
@@ -567,34 +643,33 @@ class ScopeApp:
 
     # ---- Update Loop ----
 
+    STATES = {"stopped": ("STOP", (200, 70, 70)), "running": ("RUN", (70, 200, 90)),
+        "waiting": ("WAIT", (220, 180, 60)), "error": ("ERROR", (255, 60, 60))}
+
     def _update_status(self):
         c = self.capture
-        if self._task is None:
-            if c.state == "error":
-                dpg.set_value("status_text", f"Error: {c.error}")
-                dpg.configure_item("btn_run", label=" Run ")
-            elif c.state == "waiting":
-                dpg.set_value("status_text", "Waiting for trigger")
-            elif not c.running and not dpg.get_value("status_text").startswith(("Auto", "Loaded", "Saved", "Snap",
-                "Default", "Calibrat", "Configure", "No presets")):
-                dpg.set_value("status_text", "Stopped")
-                dpg.configure_item("btn_run", label=" Run ")
         now = time.time()
+        if c.state == "error" and c.error is not None:
+            self._notify(f"Error: {c.error}", duration=30)
+            c.error = None
+        label, color = self.STATES["running" if self._task is not None else c.state]
+        if dpg.get_value("run_state") != label:
+            dpg.set_value("run_state", label)
+            dpg.configure_item("run_state", color=color)
+            dpg.configure_item("btn_run", label=" RUN " if c.running else " Run ")
+        if c.state == "waiting":
+            dpg.set_value("status_text", "Waiting for trigger")
+        if self._message[0] and now >= self._message[1]:
+            self._notify("")
         if now - self._fps_time >= 1.0:
             rate = (c.count - self._last_count)/(now - self._fps_time)
             self._last_count, self._fps_time = c.count, now
             dpg.set_value("statusbar_fps", f"Wfm/s: {rate:.0f}")
             dpg.set_value("statusbar_captures", f"Cap: {c.count}")
-        if now - self._info_time >= 2.0 and c.idle.is_set():
-            self._info_time = now
-            try:
-                info = self.scope.info()
-                text = str(info.get("ident", ""))
-                if "temperature" in info:
-                    text += f" | {info['temperature']:.0f} C"
-                dpg.set_value("statusbar_device", text)
-            except Exception:
-                pass
+            text = str(c.info.get("ident", ""))
+            if "temperature" in c.info:
+                text += f" | {c.info['temperature']:.0f} C"
+            dpg.set_value("statusbar_device", text)
 
     def _update(self):
         # Background task finished?
@@ -603,21 +678,26 @@ class ScopeApp:
             self._task_done(*self._task_result)
         self._update_status()
         try:
-            waveform = self.capture.waveforms.get_nowait()
+            request_id, waveform = self.capture.waveforms.get_nowait()
         except queue.Empty:
             return
+        # Captured with previous settings (the axes already show the new ones).
+        if request_id != self._request_id:
+            return
         try:
+            self._check_actual_settings()
+            trigger  = self.capture.request[2]["trigger"]
             waveform = self.acquire_panel.process(waveform)
             self.current_waveform = waveform
             self._display_waveform(waveform)
             self.displayed += 1
             r = waveform.sample_rate/1e6
-            dpg.set_value("status_text", f"{r:g} MSa/s | {waveform.n_samples} pts"
-                + ("" if waveform.trigger_index is not None or self.capture.request["trigger"] is None else " | Auto (no trigger)"))
+            dpg.set_value("status_text", f"{r:g} MSa/s | {waveform.n_samples} pts | "
+                + ("Trig'd" if waveform.trigger_index is not None else ("Forced" if trigger is None else "Auto")))
             d = waveform.duration
             dpg.set_value("statusbar_duration", f"Dur: {d*1e3:.2f}ms" if d >= 1e-3 else f"Dur: {d*1e6:.2f}us")
         except Exception as e:
-            dpg.set_value("status_text", f"Display error: {e}")
+            self._notify(f"Display error: {e}")
 
     # ---- Session ----
 
@@ -653,9 +733,8 @@ class ScopeApp:
         dpg.render_dearpygui_frame()
 
     def shutdown(self):
-        self.capture.running = False
         self.capture.stop()
-        self.capture.idle.wait(2.0)
+        self.capture.join(3.0)
         self._save_session()
         dpg.destroy_context()
 

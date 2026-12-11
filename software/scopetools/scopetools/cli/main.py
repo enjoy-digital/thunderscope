@@ -21,6 +21,8 @@ def add_common_args(parser):
 def get_scope(args):
     """Open the device selected by the CLI args; returns (scope, scope) (the second one to close)."""
     from scopetools.core.device import open_device
+    if getattr(args, "demo", False) and getattr(args, "device", None) not in (None, "demo", "emulator"):
+        raise ValueError("--demo and --device are exclusive")
     if getattr(args, "demo", False):
         scope = open_device("demo", signal_configs=getattr(args, "_signal_configs", None))
     else:
@@ -29,8 +31,10 @@ def get_scope(args):
 
 def parse_channels(s):
     """Parse channel string like '0', '0,1', '01', '0123'."""
-    s = s.replace(",", "")
-    return [int(c) for c in s]
+    s = s.replace(",", "").replace(" ", "")
+    if not s or any(c not in "0123" for c in s):
+        raise ValueError(f"invalid channels {s!r}: digits 0 to 3 (0: CH1), ex: 0, 01, 0123")
+    return sorted(set(int(c) for c in s))
 
 def parse_signal_configs(args):
     """Parse --chN-signal/freq/amp args into signal_configs dict."""
@@ -53,8 +57,17 @@ def parse_signal_configs(args):
 
 def cmd_capture(args):
     """Capture waveform data from the scope."""
-    scope, bus = get_scope(args)
     channels = parse_channels(args.channels)
+    if args.samples <= 0:
+        raise ValueError("--samples must be positive")
+    if args.range <= 0:
+        raise ValueError("--range must be positive")
+    if getattr(args, "trigger", None) and args.trigger_channel is not None and args.trigger_channel not in channels:
+        raise ValueError(f"--trigger-channel {args.trigger_channel} is not one of the captured channels {channels}")
+    scope, bus = get_scope(args)
+    mhz = scope._bwl_mhz(args.bwl)
+    if mhz not in scope.bandwidths:
+        raise ValueError(f"--bwl {args.bwl}: available: full, " + ", ".join(f"{b}mhz" for b in scope.bandwidths if b))
 
     scope.configure_channels(
         channels,
@@ -70,7 +83,7 @@ def cmd_capture(args):
         trigger = TriggerConfig(source=args.trigger_channel if args.trigger_channel is not None else channels[0],
             type=args.trigger, level=args.level, mode="normal", position=args.pre)
     samplerate = getattr(args, "samplerate", None) or 1e9/max(args.downsampling, 1)
-    print(f"Capturing {args.samples} samples on CH{channels}...")
+    print(f"Capturing {args.samples} samples on " + ", ".join(f"CH{ch + 1}" for ch in channels) + "...")
     waveform = scope.capture(channels, args.samples, samplerate=samplerate, mode=getattr(args, "mode", "sample"),
         trigger=trigger, timeout=getattr(args, "timeout", 2.0))
     if waveform is None:
@@ -468,7 +481,18 @@ def main():
         parser.print_help()
         sys.exit(1)
 
-    args.func(args)
+    try:
+        args.func(args)
+    except ModuleNotFoundError as e:
+        if e.name in ("dearpygui", "matplotlib"):
+            print(f"scope: {e.name} is not installed: pip3 install \"scopetools[full]\" (or pip3 install {e.name})",
+                file=sys.stderr)
+            sys.exit(1)
+        raise
+    except (OSError, ValueError, NotImplementedError, RuntimeError) as e:
+        # Device not there, bad argument, unknown file format...: a message, not a traceback.
+        print(f"scope: {e}", file=sys.stderr)
+        sys.exit(1)
 
 if __name__ == "__main__":
     main()

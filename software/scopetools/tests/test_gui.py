@@ -35,6 +35,7 @@ def _run(app, duration=0.3, until=None):
     while time.time() - t0 < duration:
         app.frame()
         seen.add(dpg.get_value("status_text"))
+        seen.add(dpg.get_value("message_text"))
         if until is not None and until():
             break
     errors = [s for s in seen if "error" in s.lower() or "failed" in s.lower()]
@@ -137,3 +138,126 @@ def test_presets(app, tmp_path, monkeypatch):
     assert presets.get_state_from_gui(app) == state
     app._on_run()
     _captures(app)
+
+
+def test_trigger_source_follows_enabled_channels(app):
+    app.trigger_panel.set_state({"source": 1})
+    app._on_trigger_changed()                      # CH2 is off.
+    assert app.trigger_panel.trigger.source == 0
+    app.channel_panels[1].set_state({"enabled": True})
+    app._on_channel_changed()
+    app.trigger_panel.set_state({"source": 1})
+    app._on_trigger_changed()
+    assert app.trigger_panel.trigger.source == 1
+    app.channel_panels[1].set_state({"enabled": False})
+    app._on_channel_changed()
+    assert app.trigger_panel.trigger.source == 0
+    assert app.capture.request[2]["trigger"].source == 0
+
+
+def test_fit(app):
+    app.channel_panels[0].set_state({"vdiv_index": 9})      # Much larger than the signal.
+    app._on_channel_changed()
+    app._on_run()
+    _captures(app)
+    lo, hi = dpg.get_axis_limits("y_axis")
+    assert hi - lo == pytest.approx(app.channel_panels[0].range_v)
+    app._set_fit(True)
+    _captures(app, 5)
+    lo, hi = dpg.get_axis_limits("y_axis")
+    v = app.current_waveform.voltage(0)
+    assert hi - lo < 3*(v.max() - v.min())
+    app._set_fit(False)
+    _run(app, 0.1)
+    lo, hi = dpg.get_axis_limits("y_axis")
+    assert hi - lo == pytest.approx(app.channel_panels[0].range_v)
+
+
+def test_trigger_line_drag(app):
+    app._on_trigger_dragged(0.123)
+    assert app.trigger_panel.trigger.level == pytest.approx(0.123)
+    assert app.capture.request[2]["trigger"].level == pytest.approx(0.123)
+
+
+def test_offset_limited_by_device(app):
+    if app.scope.name != "thunderscope":
+        pytest.skip("the emulator has no offset limit")
+    app.channel_panels[0].set_state({"vdiv_index": 6, "offset": 500.0})
+    app._on_channel_changed()
+    app._on_run()
+    _run(app, 5.0, until=lambda: app.channel_panels[0].offset < 100.0)
+    assert app.channel_panels[0].offset < 100.0
+    assert "offset limited" in dpg.get_value("message_text")
+    _captures(app)
+
+
+def test_corrupted_preset(app, tmp_path, monkeypatch):
+    import scopetools.core.presets as presets
+    monkeypatch.setattr(presets, "SESSION_DIR", str(tmp_path))
+    monkeypatch.setattr(presets, "PRESETS_DIR", str(tmp_path / "presets"))
+    os.makedirs(presets.PRESETS_DIR)
+    before = presets.get_state_from_gui(app)
+    for content in ("{not json", '{"channels": {"0": {"vdiv_index": "x"}}}', '{"trigger": {"source": "CH1"}}', "[1, 2]"):
+        with open(os.path.join(presets.PRESETS_DIR, "bad.json"), "w") as f:
+            f.write(content)
+        app._on_load_preset()
+        assert "failed" in dpg.get_value("message_text"), content
+        assert presets.get_state_from_gui(app) == before
+
+
+def test_vdiv_limited_to_device_ranges(app):
+    panel = app.channel_panels[0]
+    for _ in range(40):
+        panel._on_vdiv_up()
+    assert panel.range_v/8 <= max(app.scope.ranges())      # Not several steps above the largest range.
+    assert panel.range_v >= max(app.scope.ranges())/2.5
+
+
+def test_display_keeps_glitches():
+    import numpy as np
+    from scopetools.gui.waveform_plot import WaveformPlot, MAX_DISPLAY_POINTS
+    n = 50*MAX_DISPLAY_POINTS
+    v = np.zeros(n); v[12345] = 1.0; v[23456] = -2.0
+    t, d = WaveformPlot._decimate(np.arange(n, dtype=float), v)
+    assert len(t) == len(d) <= 2*MAX_DISPLAY_POINTS + 2 and max(d) == 1.0 and min(d) == -2.0
+    assert t[d.index(1.0)] == pytest.approx(12345, abs=50)
+    # Peak-detect captures (min, max pairs): both envelopes are kept.
+    peak = np.tile([-0.5, 0.7], n//2)
+    t, d = WaveformPlot._decimate(np.arange(n, dtype=float), peak)
+    assert min(d) == -0.5 and max(d) == 0.7
+    # Short waveforms are not touched.
+    t, d = WaveformPlot._decimate(np.arange(10.0), np.arange(10.0))
+    assert d == list(np.arange(10.0))
+
+
+def test_stop_during_slow_capture():
+    """A capture waiting for a trigger over a long window is interrupted by Stop and by quitting."""
+    from scopetools.gui.app import ScopeApp
+    try:
+        scope = open_device("sim:signal=square,freq=50,realtime=1")
+    except (ImportError, OSError) as e:
+        pytest.skip(f"device not available: {e}")
+    app = ScopeApp(scope, session=False)
+    app.setup(1600, 1000)
+    try:
+        app.timebase_panel.set_index(24)   # 100 ms/div: 1 s window.
+        app._on_timebase_changed()
+        assert app.timebase_panel.window >= 1.0
+        app.trigger_panel.set_state({"mode": "normal", "level": 100.0})
+        app._on_trigger_changed()
+        app._on_run()
+        _run(app, 1.0)
+        longest, t0 = 0.0, time.time()
+        while time.time() - t0 < 1.0:                   # The GUI keeps running at its frame rate.
+            t = time.time(); app.frame(); longest = max(longest, time.time() - t)
+        assert longest < 0.2
+        app._on_stop()
+        _run(app, 2.0, until=lambda: app.capture.state == "stopped")
+        assert app.capture.state == "stopped"
+        app._on_run()
+        _run(app, 0.5)
+    finally:
+        t0 = time.time()
+        app.shutdown()
+        scope.close()
+        assert time.time() - t0 < 3.0

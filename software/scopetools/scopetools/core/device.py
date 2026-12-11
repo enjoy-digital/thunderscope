@@ -52,6 +52,7 @@ class ScopeDevice:
 
     def __init__(self):
         self.lock = threading.RLock()
+        self._abort = threading.Event()
         self._channel_info = {ch: ChannelInfo(index=ch) for ch in range(self.n_channels)}
 
     # Device.
@@ -61,6 +62,18 @@ class ScopeDevice:
         return {"ident": self.name}
 
     def close(self):
+        pass
+
+    def abort(self):
+        """From another thread: the capture in progress (and the next ones) return None, until
+        clear_abort()."""
+        self._abort.set()
+        self._abort_capture()
+
+    def clear_abort(self):
+        self._abort.clear()
+
+    def _abort_capture(self):
         pass
 
     def calibrate(self):
@@ -211,6 +224,8 @@ class EmulatorDevice(ScopeDevice):
     def capture(self, channels, n_samples, downsampling=1, samplerate=None, mode="sample", trigger=None,
         timeout=2.0):
         with self.lock:
+            if self._abort.is_set():
+                return None
             rate = self.pick_samplerate(samplerate if samplerate else 1e9/max(downsampling, 1))
             pre, total = 0, n_samples
             if trigger is not None:
@@ -279,7 +294,10 @@ class ThunderscopeDevice(ScopeDevice):
     def __init__(self, device=None):
         ScopeDevice.__init__(self)
         self._module = _import_thunderscope()
-        self.ts      = self._module.Thunderscope(device)
+        try:
+            self.ts  = self._module.Thunderscope(device)
+        except self._module.ThunderscopeError as e:
+            raise OSError(f"{e} (board not there or driver not loaded? try --device sim or --demo)") from e
         self._info   = self.ts.info()
         self.is_emulated = self._info.get("backend") == "sim"
         self._enabled = None
@@ -294,6 +312,9 @@ class ThunderscopeDevice(ScopeDevice):
     def close(self):
         with self.lock:
             self.ts.close()
+
+    def _abort_capture(self):
+        self.ts.abort()
 
     def calibrate(self):
         with self.lock:
@@ -342,6 +363,8 @@ class ThunderscopeDevice(ScopeDevice):
     def capture(self, channels, n_samples, downsampling=1, samplerate=None, mode="sample", trigger=None,
         timeout=2.0):
         with self.lock:
+            if self._abort.is_set():
+                return None
             self._enable(channels)
             rate = self.pick_samplerate(samplerate if samplerate else 1e9/max(downsampling, 1), len(channels), mode)
             kwargs = {}

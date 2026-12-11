@@ -13,6 +13,7 @@
 The bridge speaks the protocol of the ngscopeclient "thunderscope" driver: SCPI commands on a socket,
 waveforms on a second one. Each capture is a SINGLE acquisition."""
 
+import functools
 import math
 import select
 import socket
@@ -45,13 +46,27 @@ class RemoteDevice(ScopeDevice):
     def __init__(self, address="localhost", timeout=5.0):
         ScopeDevice.__init__(self)
         fields    = address.split(":")
-        host      = fields[0] or "localhost"
-        port      = int(fields[1]) if len(fields) > 1 else 5025
-        data_port = int(fields[2]) if len(fields) > 2 else port + 1
-        self.address = f"{host}:{port}:{data_port}"
-        self.scpi = socket.create_connection((host, port), timeout=timeout)
+        self.host      = fields[0] or "localhost"
+        self.port      = int(fields[1]) if len(fields) > 1 else 5025
+        self.data_port = int(fields[2]) if len(fields) > 2 else self.port + 1
+        self.address   = f"{self.host}:{self.port}:{self.data_port}"
+        self.timeout   = timeout
+        self.scpi = self.data = None
+        self._requested = {}  # Channel settings asked for (sent again after a reconnection).
+        self._connect()
+        for ch in range(self.n_channels):
+            self.configure_channel(ch, range_v=4.0)
+
+    def _connect(self):
+        self._disconnect()
+        try:
+            self.scpi = socket.create_connection((self.host, self.port), timeout=self.timeout)
+            self.data = socket.create_connection((self.host, self.data_port), timeout=self.timeout)
+        except OSError as e:
+            self._disconnect()
+            raise IOError(f"no bridge at {self.address} ({e}): is thunderscope_scopehal_bridge running "
+                "there, and the tunnel up?") from e
         self.scpi.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        self.data = socket.create_connection((host, data_port), timeout=timeout)
         self.data.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self._rx       = b""
         self._last_seq = 0
@@ -70,8 +85,33 @@ class RemoteDevice(ScopeDevice):
         self.max_samples = max(int(d) for d in self._query("ACQ:DEPTHS?").split(","))
         reply = self._query(":CHAN1:RANGES?") if self._has_ranges() else ""
         self._ranges = sorted(float(v) for v in reply.split(",")) if reply else None
-        for ch in range(self.n_channels):
-            self.configure_channel(ch, range_v=4.0)
+
+    def _disconnect(self):
+        for sock in (self.scpi, self.data):
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+        self.scpi = self.data = None
+
+    def _io(method):
+        """A timeout or a closed connection leaves the two sockets in an unknown state (reply of the
+        previous query still to come, waveform half read): the connection is dropped, and made again
+        (with the settings sent again) at the next call."""
+        @functools.wraps(method)
+        def wrapper(self, *args, **kwargs):
+            with self.lock:
+                try:
+                    if self.scpi is None:
+                        self._connect()
+                        for ch, settings in list(self._requested.items()):
+                            self._configure(ch, **settings)
+                    return method(self, *args, **kwargs)
+                except (OSError, ValueError, struct.error) as e:
+                    self._disconnect()
+                    raise IOError(f"{self.address}: connection lost ({e or type(e).__name__})") from e
+        return wrapper
 
     # SCPI socket.
 
@@ -152,24 +192,19 @@ class RemoteDevice(ScopeDevice):
 
     # Device.
 
+    @_io
     def info(self):
-        with self.lock:
-            info = {"backend": "remote", "ident": f"{self.model} ({self.address})", "serial": self.serial,
-                "version": self.version}
-            try:
-                info["temperature"] = float(self._query("TEMP?"))
-            except (ValueError, OSError):
-                pass
-            return info
+        return {"backend": "remote", "ident": f"{self.model} ({self.address})", "serial": self.serial,
+            "version": self.version, "temperature": float(self._query("TEMP?"))}
 
     def close(self):
         with self.lock:
             try:
-                self._send("STOP")
+                if self.scpi is not None:
+                    self._send("STOP")
             except OSError:
                 pass
-            self.scpi.close()
-            self.data.close()
+            self._disconnect()
 
     def calibrate(self):
         raise NotImplementedError("calibration is done on the machine of the board (thunderscope_util cal)")
@@ -178,37 +213,41 @@ class RemoteDevice(ScopeDevice):
         # Without the list (older bridge): 1-2-5 steps, the bridge takes the smallest range covering.
         return list(self._ranges) if self._ranges else [m*d for d in (0.01, 0.1, 1.0, 10.0) for m in (1, 2, 5)]
 
+    @_io
     def samplerates(self, n_channels=1, mode="sample"):
         hires = (mode == "hires")
         key   = (min(max(n_channels, 1), 4), hires)
         if key not in self._rates:
-            with self.lock:
-                # The list of the bridge is the one of its enabled channels and resolution.
-                self._enable(list(range(key[0])) if self._enabled is None or len(self._enabled) != key[0]
-                    else self._enabled)
-                self._set("res", f"ACQ:RES {12 if hires else 8}")
-                self._rates[key] = sorted((float(r) for r in self._query("ACQ:RATES?").split(",")), reverse=True)
+            # The list of the bridge is the one of its enabled channels and resolution.
+            self._enable(list(range(key[0])) if self._enabled is None or len(self._enabled) != key[0]
+                else self._enabled)
+            self._set("res", f"ACQ:RES {12 if hires else 8}")
+            self._rates[key] = sorted((float(r) for r in self._query("ACQ:RATES?").split(",")), reverse=True)
         return list(self._rates[key])
 
     def max_pretrigger(self, n_channels=1, mode="sample"):
         return self.max_samples # Limited by the bridge (the actual position comes with the waveform).
 
+    @_io
     def configure_channel(self, ch, range_v=10.0, coupling="dc", bwl="full", offset_v=0.0, probe=1.0,
         center=False):
-        with self.lock:
-            n   = ch + 1
-            mhz = self._bwl_mhz(bwl)
-            # The bridge works at the input of the board: the probe is applied here.
-            changed  = self._set(f"range{ch}", ":CHAN%d:RANGE %f" % (n, range_v/probe))
-            changed |= self._set(f"offs{ch}",  ":CHAN%d:OFFS %f"  % (n, offset_v/probe))
-            changed |= self._set(f"coup{ch}",  f":CHAN{n}:COUP {coupling.upper()}")
-            changed |= self._set(f"band{ch}",  f":CHAN{n}:BAND " + (f"{mhz}M" if mhz else "FULL"))
-            if changed or self._channel_info[ch].probe != probe:
-                actual  = float(self._query(f":CHAN{n}:RANG:ACT?"))*probe
-                self._channel_info[ch] = ChannelInfo(index=ch, coupling=coupling.lower(), range_v=actual,
-                    resolution=actual/256, bwl="full" if not mhz else f"{mhz}mhz",
-                    offset_v=float(self._query(f":CHAN{n}:OFFS:ACT?"))*probe, probe=probe)
-            return self._channel_info[ch]
+        self._requested[ch] = dict(range_v=range_v, coupling=coupling, bwl=bwl, offset_v=offset_v, probe=probe)
+        return self._configure(ch, **self._requested[ch])
+
+    def _configure(self, ch, range_v, coupling, bwl, offset_v, probe):
+        n   = ch + 1
+        mhz = self._bwl_mhz(bwl)
+        # The bridge works at the input of the board: the probe is applied here.
+        changed  = self._set(f"range{ch}", ":CHAN%d:RANGE %f" % (n, range_v/probe))
+        changed |= self._set(f"offs{ch}",  ":CHAN%d:OFFS %f"  % (n, offset_v/probe))
+        changed |= self._set(f"coup{ch}",  f":CHAN{n}:COUP {coupling.upper()}")
+        changed |= self._set(f"band{ch}",  f":CHAN{n}:BAND " + (f"{mhz}M" if mhz else "FULL"))
+        if changed or self._channel_info[ch].probe != probe:
+            actual  = float(self._query(f":CHAN{n}:RANG:ACT?"))*probe
+            self._channel_info[ch] = ChannelInfo(index=ch, coupling=coupling.lower(), range_v=actual,
+                resolution=actual/256, bwl="full" if not mhz else f"{mhz}mhz",
+                offset_v=float(self._query(f":CHAN{n}:OFFS:ACT?"))*probe, probe=probe)
+        return self._channel_info[ch]
 
     def _enable(self, channels):
         channels = sorted(set(channels))
@@ -217,67 +256,75 @@ class RemoteDevice(ScopeDevice):
                 self._send(f":CHAN{ch + 1}:" + ("ON" if ch in channels else "OFF"))
             self._enabled = channels
 
+    @_io
     def capture(self, channels, n_samples, downsampling=1, samplerate=None, mode="sample", trigger=None,
         timeout=2.0):
-        with self.lock:
-            mode = "hires" if mode == "hires" else "sample"
-            self._enable(channels)
-            self._set("res", f"ACQ:RES {12 if mode == 'hires' else 8}")
-            rate  = self.pick_samplerate(samplerate if samplerate else 1e9/max(downsampling, 1), len(channels), mode)
-            depth = min(max(int(n_samples), MIN_SAMPLES), self.max_samples)
-            self._set("rate",  f"ACQ:RATE {int(rate)}")
-            self._set("depth", f"ACQ:DEPTH {depth}")
-            triggered = trigger is not None and trigger.source in channels
-            if triggered:
-                position = min(max(trigger.position, 0.0), 1.0)
-                probe    = self._channel_info[trigger.source].probe
-                # (The bridge has a minimum depth: the first n_samples are kept.)
-                self._set("trig_del", f"TRIG:DELAY {int(position*min(n_samples, depth)/rate*1e15)}")
-                self._set("trig_sou", f"TRIG:SOU CHAN{trigger.source + 1}")
-                self._set("trig_lev", "TRIG:EDGE:LEV %f" % (trigger.level/probe))
-                self._set("trig_dir", "TRIG:EDGE:DIR " +
-                    {"rising": "RISING", "falling": "FALLING"}.get(trigger.type, "ANY"))
-                if trigger.hysteresis:
-                    info = self._channel_info[trigger.source]
-                    self._set("trig_hys", "TRIG:EDGE:HYS %f" % (100*trigger.hysteresis/info.range_v))
-            else:
-                self._set("trig_del", "TRIG:DELAY 0")
+        if self._abort.is_set():
+            return None
+        mode = "hires" if mode == "hires" else "sample"
+        self._enable(channels)
+        self._set("res", f"ACQ:RES {12 if mode == 'hires' else 8}")
+        rate  = self.pick_samplerate(samplerate if samplerate else 1e9/max(downsampling, 1), len(channels), mode)
+        depth = min(max(int(n_samples), MIN_SAMPLES), self.max_samples)
+        self._set("rate",  f"ACQ:RATE {int(rate)}")
+        self._set("depth", f"ACQ:DEPTH {depth}")
+        triggered = trigger is not None and trigger.source in channels
+        if triggered:
+            position = min(max(trigger.position, 0.0), 1.0)
+            probe    = self._channel_info[trigger.source].probe
+            # (The bridge has a minimum depth: the first n_samples are kept.)
+            self._set("trig_del", f"TRIG:DELAY {int(position*min(n_samples, depth)/rate*1e15)}")
+            self._set("trig_sou", f"TRIG:SOU CHAN{trigger.source + 1}")
+            self._set("trig_lev", "TRIG:EDGE:LEV %f" % (trigger.level/probe))
+            self._set("trig_dir", "TRIG:EDGE:DIR " +
+                {"rising": "RISING", "falling": "FALLING"}.get(trigger.type, "ANY"))
+            if trigger.hysteresis:
+                info = self._channel_info[trigger.source]
+                self._set("trig_hys", "TRIG:EDGE:HYS %f" % (100*trigger.hysteresis/info.range_v))
+        else:
+            self._set("trig_del", "TRIG:DELAY 0")
 
-            self._send("SINGLE")
-            forced = not triggered
-            if forced:
+        self._send("SINGLE")
+        forced = not triggered
+        if forced:
+            self._send("FORCE")
+        # Auto mode: forced when no trigger came (the pre-trigger part has to be captured first).
+        auto_at = None
+        if triggered and trigger.mode == "auto":
+            auto_at = time.time() + trigger.auto_ms*1e-3 + position*depth/rate
+        # The timeout is for the trigger: it counts once the pre-trigger part is recorded, and the
+        # capture then has to complete.
+        deadline = time.time() + timeout + (trigger.auto_ms*1e-3 if auto_at else 0) + 2*depth/rate
+        while not select.select([self.data], [], [], 0.005)[0]:
+            now = time.time()
+            if self._abort.is_set():
+                self._send("STOP")
+                self._drain()
+                return None
+            if auto_at is not None and now >= auto_at:
                 self._send("FORCE")
-            # Auto mode: forced when no trigger came (the pre-trigger part has to be captured first).
-            auto_at = None
-            if triggered and trigger.mode == "auto":
-                auto_at = time.time() + trigger.auto_ms*1e-3 + depth/rate
-            deadline = time.time() + timeout + depth/rate
-            while not select.select([self.data], [], [], 0.005)[0]:
-                now = time.time()
-                if auto_at is not None and now >= auto_at:
-                    self._send("FORCE")
-                    forced, auto_at = True, None
-                if now >= deadline:
-                    self._send("STOP")
-                    self._drain()
-                    return None
-            (fs_per_sample, trigger_fs, trigphase), data = self._read_waveform()
+                forced, auto_at = True, None
+            if now >= deadline:
+                self._send("STOP")
+                self._drain()
+                return None
+        (fs_per_sample, trigger_fs, trigphase), data = self._read_waveform()
 
-            raw_data, infos = {}, {}
-            for ch in channels:
-                if ch not in data:
-                    return None
-                raw, scale, offset, clipping = data[ch]
-                info  = self._channel_info[ch]
-                infos[ch] = ChannelInfo(index=ch, coupling=info.coupling, range_v=info.range_v, bwl=info.bwl,
-                    resolution=scale*info.probe, offset_v=offset*info.probe, probe=info.probe)
-                raw_data[ch] = raw[:n_samples]
-                if mode == "sample":
-                    self._channel_info[ch] = infos[ch]
-            trigger_index, trigger_fraction = None, 0.0
-            if not forced:
-                position         = (trigger_fs - trigphase)/fs_per_sample
-                trigger_index    = int(math.ceil(position - 1e-9))
-                trigger_fraction = min(max(trigger_index - position, 0.0), 1.0)
-            return Waveform(channels=infos, raw_data=raw_data, sample_rate=1e15/fs_per_sample,
-                trigger_index=trigger_index, trigger_fraction=trigger_fraction, mode=mode)
+        raw_data, infos = {}, {}
+        for ch in channels:
+            if ch not in data:
+                return None
+            raw, scale, offset, clipping = data[ch]
+            info  = self._channel_info[ch]
+            infos[ch] = ChannelInfo(index=ch, coupling=info.coupling, range_v=info.range_v, bwl=info.bwl,
+                resolution=scale*info.probe, offset_v=offset*info.probe, probe=info.probe)
+            raw_data[ch] = raw[:n_samples]
+            if mode == "sample":
+                self._channel_info[ch] = infos[ch]
+        trigger_index, trigger_fraction = None, 0.0
+        if not forced:
+            position         = (trigger_fs - trigphase)/fs_per_sample
+            trigger_index    = int(math.ceil(position - 1e-9))
+            trigger_fraction = min(max(trigger_index - position, 0.0), 1.0)
+        return Waveform(channels=infos, raw_data=raw_data, sample_rate=1e15/fs_per_sample,
+            trigger_index=trigger_index, trigger_fraction=trigger_fraction, mode=mode)

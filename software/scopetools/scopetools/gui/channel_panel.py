@@ -20,12 +20,13 @@ PROBE_VALUES  = {"1x": 1.0, "10x": 10.0, "100x": 100.0}
 
 class ChannelPanel:
     """Per-channel control panel matching real scope layout."""
-    def __init__(self, ch, color, on_changed_callback, all_panels=None, bandwidths=(0,)):
+    def __init__(self, ch, color, on_changed_callback, all_panels=None, bandwidths=(0,), max_range=None):
         self.ch = ch
         self.color = color
         self.on_changed = on_changed_callback
         self.all_panels = all_panels  # Ref to dict of all 4 panels (for Solo).
         self.bandwidths = [b for b in bandwidths if b]  # MHz (limits; full bandwidth always available).
+        self.max_range = max_range  # Largest full-scale of the device (V, probe 1X), None: unknown.
         self.enabled = (ch == 0)
         self._vdiv_index = 6   # Default: 500 mV/div.
         self.coupling = "dc"
@@ -45,11 +46,14 @@ class ChannelPanel:
 
     @property
     def range_v(self):
+        """Full screen (8 divisions), in volts at the probe tip like everything shown."""
         return self.v_div * 8.0
 
-    @property
-    def effective_range(self):
-        return self.range_v * self.probe
+    def _vdiv_allowed(self, index):
+        """A V/div above the largest range of the device would only shrink the trace."""
+        if self.max_range is None or index <= 0:
+            return True
+        return VDIV_STEPS[index - 1][1] * 8.0 < self.max_range * self.probe
 
     def create(self, width=195, height=160):
         with dpg.child_window(width=width, height=height, tag=f"ch_panel_{self.ch}"):
@@ -165,7 +169,7 @@ class ChannelPanel:
             pass
 
     def _on_vdiv_up(self):
-        if self._vdiv_index < len(VDIV_STEPS) - 1:
+        if self._vdiv_index < len(VDIV_STEPS) - 1 and self._vdiv_allowed(self._vdiv_index + 1):
             self._vdiv_index += 1
             self._update_vdiv()
 
@@ -205,7 +209,8 @@ class ChannelPanel:
         self.enabled     = bool(state.get("enabled", self.enabled))
         self._vdiv_index = min(max(int(state.get("vdiv_index", self._vdiv_index)), 0), len(VDIV_STEPS) - 1)
         self.coupling    = str(state.get("coupling", self.coupling)).lower()
-        self.probe       = float(state.get("probe", self.probe))
+        probe = float(state.get("probe", self.probe))
+        self.probe       = probe if probe in PROBE_VALUES.values() else 1.0
         self.offset      = float(state.get("offset", self.offset))
         bwl = str(state.get("bwl", self.bwl))
         self.bwl = bwl if bwl == "full" or int(bwl.replace("mhz", "") or 0) in self.bandwidths else "full"

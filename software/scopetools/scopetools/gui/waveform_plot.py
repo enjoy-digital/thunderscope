@@ -6,6 +6,7 @@
 # Copyright (c) 2021-2025 Florent Kermarrec <florent@enjoy-digital.fr>
 # SPDX-License-Identifier: BSD-2-Clause
 
+import numpy as np
 import dearpygui.dearpygui as dpg
 
 # Waveform Plot ------------------------------------------------------------------------------------
@@ -36,7 +37,8 @@ class WaveformPlot:
     def __init__(self, channel_colors):
         self.channel_colors = channel_colors
         self.series_tags = {}
-        self.auto_fit = True
+        self.auto_fit = False
+        self.on_trigger_level = None  # Callback(level in volts): the trigger line was dragged.
         self.persistence = False
         self._first_update = True
         self._history = {ch: [] for ch in range(4)}
@@ -118,7 +120,7 @@ class WaveformPlot:
             # --- Trigger level indicator (horizontal drag line) ---
             dpg.add_drag_line(label="Trig", tag="trigger_level_line",
                               color=(255, 60, 60, 120), default_value=0,
-                              vertical=False)
+                              vertical=False, callback=self._on_trigger_dragged)
 
             # --- Vertical cursors ---
             dpg.add_drag_line(label="T1", tag="cursor_a",
@@ -193,7 +195,18 @@ class WaveformPlot:
             pass
 
     def set_auto_fit(self, enabled):
+        """Fit: the axes follow the data instead of the channel/timebase settings (the application
+        sets the limits again when it is switched off)."""
         self.auto_fit = enabled
+        if enabled:
+            dpg.set_axis_limits_auto("x_axis")
+            dpg.set_axis_limits_auto("y_axis")
+            dpg.reset_axis_ticks("x_axis")
+            dpg.reset_axis_ticks("y_axis")
+
+    def _on_trigger_dragged(self, sender):
+        if self.on_trigger_level is not None:
+            self.on_trigger_level(dpg.get_value(sender))
 
     def set_persistence(self, enabled):
         self.persistence = enabled
@@ -206,41 +219,52 @@ class WaveformPlot:
             for p in range(PERSISTENCE_DEPTH):
                 dpg.set_value(f"persist_ch{ch}_{p}", [[], []])
 
+    @staticmethod
+    def _decimate(t, v):
+        """Points to draw: at most 2*MAX_DISPLAY_POINTS, keeping the minimum and maximum of each group
+        of samples so that narrow pulses stay visible (also right for peak-detect captures, which are
+        min/max pairs)."""
+        n = min(len(t), len(v))
+        stride = -(-n // MAX_DISPLAY_POINTS)
+        if stride <= 1:
+            return t[:n].tolist(), np.asarray(v[:n], dtype=np.float64).tolist()
+        m = n // stride
+        groups = np.asarray(v[:m*stride], dtype=np.float64).reshape(m, stride)
+        out = np.empty(2*m)
+        out[0::2] = groups.min(axis=1)
+        out[1::2] = groups.max(axis=1)
+        return np.repeat(t[:m*stride:stride], 2).tolist(), out.tolist()
+
     def update(self, waveform, math_data=None, t0=0.0):
         """t0: time of the origin of the time axis (the trigger) from the first sample (s)."""
         if waveform is None:
             return
 
         time_us = (waveform.time_axis - t0) * 1e6
-        n = len(time_us)
-        stride = max(1, n // MAX_DISPLAY_POINTS)
-        t_display = time_us[::stride].tolist()
 
         for ch in range(4):
             tag = self.series_tags[ch]
             if ch in waveform.raw_data:
-                v_display = waveform.voltage(ch)[::stride].tolist()
+                t_display, v_display = self._decimate(time_us, waveform.voltage(ch))
                 dpg.set_value(tag, [t_display, v_display])
 
                 if self.persistence:
-                    self._history[ch].insert(0, v_display)
+                    self._history[ch].insert(0, (t_display, v_display))
                     if len(self._history[ch]) > PERSISTENCE_DEPTH:
                         self._history[ch] = self._history[ch][:PERSISTENCE_DEPTH]
-                    for p, hist_v in enumerate(self._history[ch]):
-                        dpg.set_value(f"persist_ch{ch}_{p}", [t_display, hist_v])
+                    for p, (hist_t, hist_v) in enumerate(self._history[ch]):
+                        dpg.set_value(f"persist_ch{ch}_{p}", [hist_t, hist_v])
             else:
                 dpg.set_value(tag, [[], []])
 
         if math_data is not None:
-            m_display = math_data[::stride].tolist()
-            dpg.set_value("series_math", [t_display[:len(m_display)], m_display])
+            dpg.set_value("series_math", list(self._decimate(time_us, math_data)))
         else:
             dpg.set_value("series_math", [[], []])
 
-        if self.auto_fit or self._first_update:
+        if self.auto_fit:
             dpg.fit_axis_data("x_axis")
             dpg.fit_axis_data("y_axis")
-            self._first_update = False
 
         # --- Clipping detection ---
         clipping_chs = []
@@ -273,6 +297,8 @@ class WaveformPlot:
             time_div_s: Time per division in seconds (for tick labels).
             v_div:      Voltage per division (for tick labels).
         """
+        if self.auto_fit:
+            return
         try:
             if x_max_us is not None:
                 self._x_min_us = x_min_us
@@ -305,18 +331,15 @@ class WaveformPlot:
         except Exception:
             pass
 
-    def update_references(self, refs):
+    def update_references(self, refs, t0=0.0):
         for ref_n in (1, 2):
             tag = f"series_ref{ref_n}"
-            if ref_n in refs:
-                wf = refs[ref_n]
-                time_us = wf.time_axis * 1e6
-                stride = max(1, len(time_us) // MAX_DISPLAY_POINTS)
-                ch = wf.channel_list[0] if wf.channel_list else 0
-                if ch in wf.raw_data:
-                    dpg.set_value(tag, [time_us[::stride].tolist(), wf.voltage(ch)[::stride].tolist()])
-                else:
-                    dpg.set_value(tag, [[], []])
+            wf  = refs.get(ref_n)
+            ch  = wf.channel_list[0] if wf is not None and wf.channel_list else None
+            if ch is not None:
+                # A reference keeps its own trigger position.
+                origin = wf.trigger_time if wf.trigger_time is not None else t0
+                dpg.set_value(tag, list(self._decimate((wf.time_axis - origin) * 1e6, wf.voltage(ch))))
             else:
                 dpg.set_value(tag, [[], []])
 
