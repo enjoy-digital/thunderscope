@@ -326,8 +326,9 @@ class TestAudioOnPresets:
     def test_thd_on_sine(self, scope):
         s, bus = scope
         from scopetools.core.audio_measurements import measure_spectral
-        wf = _capture(s, bus, "Basic Waveforms", [0], ds=500)
+        wf = _capture(s, bus, "Basic Waveforms", [0], ds=5000)  # 50 periods (the figures need 13).
         r = measure_spectral(wf.voltage(0), wf.sample_rate)
+        assert r.valid, r.reason
         assert r.thd < 50, f"Sine THD too high: {r.thd:.1f}%"
         assert r.snr > 0, "SNR should be positive"
 

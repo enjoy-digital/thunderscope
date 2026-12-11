@@ -9,6 +9,8 @@
 import numpy as np
 from dataclasses import dataclass, field
 
+from scopetools.core.waveform import schmitt
+
 # CAN Bus Decoder ----------------------------------------------------------------------------------
 
 @dataclass
@@ -30,10 +32,119 @@ class CANFrame:
                 f"DLC={self.dlc}, data=[{data_hex}])")
 
 
+class _End(Exception):
+    """End of the capture inside a frame."""
+
+class _StuffError(Exception):
+    """Six identical bits in a row: not a frame (or an error frame)."""
+
+
+def _crc15(bits):
+    """CRC of CAN (x^15 + x^14 + x^10 + x^8 + x^7 + x^4 + x^3 + 1) of a list of bits."""
+    crc = 0
+    for bit in bits:
+        feedback = bit ^ ((crc >> 14) & 1)
+        crc = (crc << 1) & 0x7FFF
+        if feedback:
+            crc ^= 0x4599
+    return crc
+
+
+class _BitReader:
+    """Bits of the bus from a start of frame: sampled in the middle of the bit, the bit timing
+    being synchronized again on every edge (as a receiver does: a small error of the baud rate
+    does not add up over the frame)."""
+    def __init__(self, digital, edges, sof, samples_per_bit):
+        self.digital, self.edges, self.spb = digital, edges, samples_per_bit
+        self.pos   = sof + 0.5*samples_per_bit  # sof: first dominant sample.
+        self.last  = -1
+        self.count = 0
+        self.stuffed = True
+
+    def raw(self):
+        index = int(self.pos)
+        if index >= len(self.digital):
+            raise _End()
+        bit = int(self.digital[index])
+        # Edge before the next sampling point: the next bit starts there.
+        k = np.searchsorted(self.edges, index, side="right")
+        nxt = self.pos + self.spb
+        if k < len(self.edges) and self.edges[k] <= nxt:
+            nxt = self.edges[k] + 0.5*self.spb
+        self.index, self.pos = index, nxt
+        return bit
+
+    def bit(self):
+        """Next bit of the frame, stuff bits removed (in the stuffed part of the frame)."""
+        bit = self.raw()
+        if self.stuffed and self.count == 5:
+            # Stuff bit: the opposite of the 5 identical bits before it; it starts the next run.
+            if bit == self.last:
+                raise _StuffError()
+            self.last, self.count = bit, 1
+            bit = self.raw()
+        if bit == self.last:
+            self.count += 1
+        else:
+            self.last, self.count = bit, 1
+        return bit
+
+    def bits(self, n):
+        value = 0
+        for _ in range(n):
+            value = (value << 1) | self.bit()
+        return value
+
+
+def _read_frame(reader, sof, sample_rate):
+    """One frame from its start of frame; raises _End / _StuffError."""
+    stream = []
+    def field(n):
+        value = reader.bits(n)
+        stream.extend((value >> i) & 1 for i in range(n - 1, -1, -1))
+        return value
+    if field(1) != 0:  # SOF.
+        raise _StuffError()
+    arb_id = field(11)
+    rtr    = field(1)  # RTR (SRR of an extended frame).
+    ide    = field(1)
+    if ide:
+        arb_id = (arb_id << 18) | field(18)
+        rtr    = field(1)
+        field(1)       # r1.
+    field(1)           # r0.
+    dlc  = field(4)
+    data = [] if rtr else [field(8) for _ in range(min(dlc, 8))]
+    crc_ok = (_crc15(stream) == reader.bits(15))
+    # CRC delimiter, ACK slot, ACK delimiter: not stuffed. A stuff bit can still follow the CRC.
+    if reader.count == 5:
+        reader.raw()
+    reader.stuffed = False
+    delimiter = reader.raw()
+    reader.raw()
+    reader.raw()
+    return CANFrame(
+        timestamp=sof / sample_rate,
+        sample_idx=int(sof),
+        arbitration_id=arb_id,
+        is_extended=bool(ide),
+        is_rtr=bool(rtr),
+        dlc=min(dlc, 8),
+        data=data,
+        crc_ok=crc_ok and delimiter == 1,
+    ), reader.index
+
+
 def decode_can(voltage, sample_rate, baud_rate=500000, threshold=None, dominant_low=True):
     """Decode CAN bus from a single-wire voltage waveform (CAN_H or CAN_L).
 
     CAN uses NRZ with bit stuffing. Dominant = logic 0, Recessive = logic 1.
+
+    All the frames of the capture are returned, with their CRC checked (crc_ok). A start of frame
+    is a dominant edge after at least 6 recessive bits. The first dominant edge of a capture
+    without this idle time before it can be inside a frame: what is decoded from it is only
+    returned when its CRC is right. A frame cut by the end of the capture is not returned.
+    The timestamp is the edge of the start of frame.
 
     Args:
         voltage:      Voltage array (single CAN line).
@@ -45,164 +156,48 @@ def decode_can(voltage, sample_rate, baud_rate=500000, threshold=None, dominant_
     Returns:
         List of CANFrame objects.
     """
+    voltage = np.asarray(voltage, dtype=np.float64)
     n = len(voltage)
     if n < 20:
         return []
 
+    vmin, vmax = float(np.min(voltage)), float(np.max(voltage))
     if threshold is None:
-        threshold = (np.max(voltage) + np.min(voltage)) / 2.0
+        threshold = (vmax + vmin) / 2.0
 
-    # Digitize: 1 = recessive (idle), 0 = dominant.
-    if dominant_low:
-        digital = (voltage > threshold).astype(np.int8)
-    else:
-        digital = (voltage < threshold).astype(np.int8)
+    # Digitize with hysteresis: 1 = recessive (idle), 0 = dominant.
+    digital = schmitt(voltage, threshold, 0.1*(vmax - vmin))
+    digital = (digital if dominant_low else ~digital).astype(np.int8)
 
     samples_per_bit = sample_rate / baud_rate
     if samples_per_bit < 2:
         return []
 
-    # Extract bits by sampling at bit centers.
-    bits = []
-    bit_starts = []
-    i = 0
-    # Find first falling edge (SOF = dominant after idle recessive).
-    while i < n - 1:
-        if digital[i] == 1 and digital[i + 1] == 0:
-            break
-        i += 1
-
-    if i >= n - 1:
-        return []
-
-    # Sample bits from SOF.
-    pos = i + samples_per_bit * 0.5  # Center of SOF bit.
-    while pos < n:
-        idx = int(pos)
-        if idx >= n:
-            break
-        bits.append(int(digital[idx]))
-        bit_starts.append(idx)
-        pos += samples_per_bit
-
-    if len(bits) < 20:
-        return []
-
-    # Remove bit stuffing (after 5 consecutive same bits, next is stuffed).
-    destuffed = []
-    destuffed_starts = []
-    consecutive = 0
-    last_bit = -1
-    for i, bit in enumerate(bits):
-        if bit == last_bit:
-            consecutive += 1
-        else:
-            consecutive = 1
-            last_bit = bit
-        if consecutive == 6:
-            # Stuff error or end of frame.
-            break
-        if consecutive == 5 and i + 1 < len(bits):
-            # Next bit is stuffed - skip it.
-            destuffed.append(bit)
-            destuffed_starts.append(bit_starts[i])
-            # The next iteration will skip the stuff bit.
-            consecutive = 0
-            last_bit = -1
+    edges   = np.flatnonzero(np.diff(digital)) + 1       # First sample of each new level.
+    falling = edges[digital[edges] == 0]
+    frames  = []
+    position = 0
+    for k, sof in enumerate(falling):
+        if sof < position:
             continue
-        destuffed.append(bit)
-        destuffed_starts.append(bit_starts[i])
-
-    frames = []
-    try:
-        frame = _parse_can_frame(destuffed, destuffed_starts, sample_rate)
-        if frame:
-            frames.append(frame)
-    except (IndexError, ValueError):
-        pass
+        # Recessive time before this edge.
+        j = np.searchsorted(edges, sof) - 1
+        since = sof - (edges[j] if j >= 0 else 0)
+        idle  = since >= 5.5*samples_per_bit
+        if not idle and j >= 0:
+            continue
+        try:
+            frame, end = _read_frame(_BitReader(digital, edges, sof, samples_per_bit), sof, sample_rate)
+        except _End:
+            break
+        except _StuffError:
+            continue
+        if not idle and not frame.crc_ok:
+            continue  # Start of the capture inside a frame.
+        frames.append(frame)
+        position = end
 
     return frames
-
-
-def _parse_can_frame(bits, starts, sample_rate):
-    """Parse a CAN frame from destuffed bits."""
-    if len(bits) < 19:  # Minimum: SOF(1) + ID(11) + RTR(1) + IDE(1) + r0(1) + DLC(4)
-        return None
-
-    idx = 0
-
-    # SOF (should be 0 = dominant).
-    if bits[idx] != 0:
-        return None
-    sof_sample = starts[idx]
-    idx += 1
-
-    # Arbitration ID (11 bits).
-    arb_id = 0
-    for i in range(11):
-        arb_id = (arb_id << 1) | bits[idx]
-        idx += 1
-
-    # RTR bit.
-    rtr = bits[idx]
-    idx += 1
-
-    # IDE bit (0 = standard, 1 = extended).
-    ide = bits[idx]
-    idx += 1
-
-    is_extended = (ide == 1)
-
-    if is_extended:
-        # Extended ID: 18 more bits.
-        ext_id = 0
-        for i in range(18):
-            if idx >= len(bits):
-                return None
-            ext_id = (ext_id << 1) | bits[idx]
-            idx += 1
-        arb_id = (arb_id << 18) | ext_id
-        # RTR bit for extended.
-        if idx < len(bits):
-            rtr = bits[idx]
-            idx += 1
-        # r1 bit.
-        idx += 1
-
-    # r0 bit.
-    if idx >= len(bits):
-        return None
-    idx += 1
-
-    # DLC (4 bits).
-    dlc = 0
-    for i in range(4):
-        if idx >= len(bits):
-            return None
-        dlc = (dlc << 1) | bits[idx]
-        idx += 1
-    dlc = min(dlc, 8)
-
-    # Data field.
-    data = []
-    for byte_n in range(dlc):
-        byte_val = 0
-        for bit_n in range(8):
-            if idx >= len(bits):
-                break
-            byte_val = (byte_val << 1) | bits[idx]
-            idx += 1
-        data.append(byte_val)
-
-    return CANFrame(
-        timestamp=sof_sample / sample_rate,
-        sample_idx=sof_sample,
-        arbitration_id=arb_id,
-        is_extended=is_extended,
-        is_rtr=(rtr == 1),
-        dlc=dlc,
-        data=data,
-    )
 
 
 def format_can(frames, mode="hex"):
@@ -212,5 +207,6 @@ def format_can(frames, mode="hex"):
         id_str = f"0x{f.arbitration_id:08X}" if f.is_extended else f"0x{f.arbitration_id:03X}"
         data_hex = " ".join(f"{b:02X}" for b in f.data)
         rtr = " RTR" if f.is_rtr else ""
-        lines.append(f"[{f.timestamp*1e6:8.1f}us] ID={id_str}{rtr} DLC={f.dlc} [{data_hex}]")
+        crc = "" if f.crc_ok else " CRC ERR"
+        lines.append(f"[{f.timestamp*1e6:8.1f}us] ID={id_str}{rtr} DLC={f.dlc} [{data_hex}]{crc}")
     return "\n".join(lines)

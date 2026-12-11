@@ -7,7 +7,9 @@ Algorithm, for each channel (DC coupling, no offset):
   1. Largest range, capture at the full rate; then the V/div step where the signal (around 0V)
      fills ~70% of the 8 divisions; checked with a second capture (one step up when it clips).
   2. Dominant frequency from two captures: full rate (high frequencies) and decimated (low
-     frequencies); the strongest spectral line wins.
+     frequencies); the strongest spectral line wins. When the decimated capture holds less than
+     _MIN_PERIODS periods (mains, slow signals), a third and longer capture (_SLOW_DECIMATION,
+     1 s at 1 GSa/s) gives the frequency and the levels: the range is set again from it.
 Then: timebase with ~3 periods of the strongest channel on the screen, edge trigger on this
 channel at the middle of its signal.
 """
@@ -25,6 +27,11 @@ from scopetools.core.scope_tables import (
 _FILL = 0.7
 # Below this amplitude (part of the largest range) the channel is considered without signal.
 _NO_SIGNAL_CODES = 3
+# Decimations of the captures for the low frequencies, and periods needed in a capture to trust its
+# frequency and its extremes.
+_DECIMATION      = 1000
+_SLOW_DECIMATION = 100_000
+_MIN_PERIODS     = 5
 
 @dataclass
 class AutosetupResult:
@@ -104,7 +111,7 @@ def _probe(scope, ch):
     """Two captures of a channel: full rate, and decimated (slow signals); returns (fast, slow,
     min, max) with the extremes of both in volts."""
     fast = scope.capture([ch], n_samples=50_000)
-    slow = scope.capture([ch], n_samples=10_000, samplerate=fast.sample_rate/1000, mode="peak")
+    slow = scope.capture([ch], n_samples=10_000, samplerate=fast.sample_rate/_DECIMATION, mode="peak")
     vf, vs = fast.voltage(ch), slow.voltage(ch)
     return fast, slow, float(min(vf.min(), vs.min())), float(max(vf.max(), vs.max()))
 
@@ -130,11 +137,40 @@ def _discover_channel(scope, ch):
 
     # Frequency: the decimated capture (sample mode, for a clean spectrum) only sees aliases of a
     # fast signal: 6 dB bias toward the fast one.
-    slow = scope.capture([ch], n_samples=10_000, samplerate=fast.sample_rate/1000)
+    slow = scope.capture([ch], n_samples=10_000, samplerate=fast.sample_rate/_DECIMATION)
     f_fast, m_fast = _dominant_freq(fast, ch, ignore_below_hz=2.5*fast.sample_rate/fast.n_samples)
     f_slow, m_slow = _dominant_freq(slow, ch, ignore_below_hz=2.5*slow.sample_rate/slow.n_samples)
     freq_hz, mag_db = (f_fast, m_fast) if m_fast >= m_slow - 6.0 else (f_slow, m_slow)
-    if (vmax - vmin) < 4*fast.channels[ch].resolution:
+    signal = (vmax - vmin) >= 4*fast.channels[ch].resolution
+    if signal and freq_hz < _MIN_PERIODS*slow.sample_rate/slow.n_samples:
+        # Less than a few periods in the longest capture: neither its spectrum nor its extremes
+        # are those of the signal. Longer captures (extremes in peak detect mode, then spectrum).
+        rate = fast.sample_rate/_SLOW_DECIMATION
+        for _ in range(3):
+            longer = scope.capture([ch], n_samples=10_000, samplerate=rate, mode="peak")
+            if longer is None or longer.sample_rate >= slow.sample_rate:
+                longer = None  # The device has no slower rate.
+                break
+            v = longer.voltage(ch)
+            vmin, vmax = float(min(vmin, v.min())), float(max(vmax, v.max()))
+            clipped = longer.clipped(ch) and vdiv_idx < len(VDIV_STEPS) - 1
+            needed  = _vdiv_index_for(max(2.0*max(abs(vmin), abs(vmax))/_FILL, 8*VDIV_STEPS[0][1]))
+            if not clipped and needed <= vdiv_idx:
+                break
+            # The whole signal is larger than what the short captures showed.
+            vdiv_idx = max(needed, vdiv_idx + 1) if clipped else needed
+            vdiv_idx = min(vdiv_idx, len(VDIV_STEPS) - 1)
+            scope.configure_channel(ch, range_v=VDIV_STEPS[vdiv_idx][1]*AFE_DIVS_PER_SCREEN, coupling="dc", bwl="full")
+            vmin, vmax = float("inf"), float("-inf")
+        if longer is not None:
+            if vmin > vmax:  # Range changed on the last pass: extremes at this range.
+                v = scope.capture([ch], n_samples=10_000, samplerate=rate, mode="peak").voltage(ch)
+                vmin, vmax = float(v.min()), float(v.max())
+            longer = scope.capture([ch], n_samples=10_000, samplerate=rate)
+            f_long, m_long = _dominant_freq(longer, ch, ignore_below_hz=2.5*longer.sample_rate/longer.n_samples)
+            if m_long >= mag_db - 6.0:
+                freq_hz, mag_db = f_long, m_long
+    if not signal:
         freq_hz, mag_db = 0.0, float("-inf") # Noise only.
     return vdiv_idx, freq_hz, mag_db, (vmin + vmax)/2.0
 

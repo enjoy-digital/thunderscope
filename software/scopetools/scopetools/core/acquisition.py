@@ -52,8 +52,10 @@ class AcquisitionProcessor:
         self._avg_n = min(self._avg_n + 1, self.average_count)
         alpha   = 1.0/self._avg_n # Mean of the first captures, then exponential.
         new_raw = {}
+        # The average is no longer ADC codes: the clipping is the one of the last capture.
+        clipped = frozenset(ch for ch in waveform.raw_data if waveform.clipped(ch))
         for ch, data in waveform.raw_data.items():
             data = data.astype(np.float64)
             self._avg[ch] = data if ch not in self._avg else self._avg[ch]*(1 - alpha) + data*alpha
             new_raw[ch] = self._avg[ch].copy()
-        return waveform.replace(new_raw)
+        return waveform.replace(new_raw, clipped_channels=clipped)

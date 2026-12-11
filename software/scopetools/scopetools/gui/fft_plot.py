@@ -33,6 +33,8 @@ class FFTPlot:
         self._trace_accum = {}
         self._trace_depth = 16
         self._x_fitted = False
+        self._spectrum_key = None  # (sample rate, points, window) of the accumulated spectra.
+        self._bin_hz = 0.0
         # Span control: override capture settings for FFT.
         self.span_mode = "auto"
         self.span_ds = None
@@ -88,7 +90,7 @@ class FFTPlot:
                 dpg.bind_item_theme("fft_plot", plot_theme)
                 self.x_axis = dpg.add_plot_axis(dpg.mvXAxis, label="Frequency", tag="fft_x_axis")
                 dpg.set_axis_limits_constraints("fft_x_axis", 0, float("inf"))
-                self.y_axis = dpg.add_plot_axis(dpg.mvYAxis, label="Magnitude (dB)", tag="fft_y_axis")
+                self.y_axis = dpg.add_plot_axis(dpg.mvYAxis, label="Magnitude (dB re 1 V peak)", tag="fft_y_axis")
 
                 for ch in range(4):
                     color = self.channel_colors[ch]
@@ -109,6 +111,7 @@ class FFTPlot:
 
     def _on_window(self, sender, value):
         self.window = value.lower()
+        self._on_clear()
 
     def _on_avg(self, sender, value):
         mode_map = {"None": "none", "RMS Avg": "rms", "Peak Hold": "peak_hold"}
@@ -166,6 +169,13 @@ class FFTPlot:
 
         all_peaks = []
 
+        # The averages, the peak hold and the markers are spectra on one frequency axis: they
+        # restart when it changes (sample rate, number of points) and with the window.
+        key = (waveform.sample_rate, waveform.n_samples, waveform.mode, self.window)
+        if key != self._spectrum_key:
+            self._on_clear()
+            self._spectrum_key = key
+
         for ch in range(4):
             tag = self.series_tags[ch]
             if ch in waveform.raw_data:
@@ -188,12 +198,10 @@ class FFTPlot:
 
                 dpg.configure_item("fft_x_axis", label=f"Frequency ({self._freq_unit})")
 
-                # Decimate for display.
-                n = len(freqs)
-                stride = max(1, n // MAX_DISPLAY_POINTS)
-                f_disp = (freqs[::stride] * self._freq_scale).tolist()
-                m_disp = mag_display[::stride].tolist()
-                dpg.set_value(tag, [f_disp, m_disp])
+                # Decimate for display: maximum of each group of bins (a line stays at its level).
+                f_disp, m_disp = self._decimate(freqs, mag_display)
+                self._bin_hz = float(freqs[1] - freqs[0]) if len(freqs) > 1 else 0.0
+                dpg.set_value(tag, [(f_disp * self._freq_scale).tolist(), m_disp.tolist()])
 
                 # Find peaks (on first active channel only for markers).
                 if not all_peaks:
@@ -230,19 +238,39 @@ class FFTPlot:
 
         # Show span info.
         if waveform is not None:
-            nyquist = waveform.sample_rate / 2
+            ch0 = next(iter(waveform.raw_data), None)
+            rate, points = waveform.sample_rate, waveform.n_samples
+            if ch0 is not None:  # Peak detect: spectrum of the pair means, at half the rate.
+                view, rate = waveform.analysis_view(ch0)
+                points = max(len(view), 1)
+            nyquist = rate / 2
             if nyquist >= 1e6:
                 span_str = f"Span: 0 - {nyquist/1e6:.1f} MHz"
             elif nyquist >= 1e3:
                 span_str = f"Span: 0 - {nyquist/1e3:.1f} kHz"
             else:
                 span_str = f"Span: 0 - {nyquist:.0f} Hz"
-            res = waveform.sample_rate / waveform.n_samples
+            res = rate / points
             if res >= 1e3:
                 span_str += f"  (res: {res/1e3:.1f} kHz)"
             else:
                 span_str += f"  (res: {res:.0f} Hz)"
             dpg.set_value("fft_span_info", span_str)
+
+    @staticmethod
+    def _decimate(freqs, mag_db, max_points=MAX_DISPLAY_POINTS):
+        """Spectrum on at most ~max_points points: the maximum of each group of bins, at the
+        frequency of this maximum."""
+        n = len(freqs)
+        stride = max(1, n // max_points)
+        if stride == 1:
+            return np.asarray(freqs), np.asarray(mag_db)
+        groups = n // stride
+        m = np.asarray(mag_db)[:groups*stride].reshape(groups, stride)
+        f = np.asarray(freqs)[:groups*stride].reshape(groups, stride)
+        k = np.argmax(m, axis=1)
+        rows = np.arange(groups)
+        return f[rows, k], m[rows, k]
 
     def _smooth_trace(self, ch, mag_db):
         """Average the last N FFT frames for a stable display.
@@ -320,43 +348,20 @@ class FFTPlot:
         return peaks[:n_peaks]
 
     def _update_peak_markers(self, peaks):
-        """Update peak markers with exponential smoothing for stable readout."""
+        """Update peak markers: the frequency is the one of the spectrum (never smoothed: a marker
+        does not show a frequency that is not there), the level of a peak that stays on its bin
+        is smoothed for a stable readout."""
         alpha = self._peak_alpha
-
-        # Match new peaks to existing smoothed peaks by nearest frequency.
-        if not self._smooth_peaks or not peaks:
-            self._smooth_peaks = list(peaks[:MAX_PEAKS])
-        else:
-            new_smooth = []
-            used = set()
+        tolerance = 1.5 * self._bin_hz
+        new_smooth = []
+        for nf, nm in peaks[:MAX_PEAKS]:
             for sf, sm in self._smooth_peaks:
-                # Find closest new peak.
-                best_j = -1
-                best_dist = float("inf")
-                for j, (nf, nm) in enumerate(peaks):
-                    if j not in used:
-                        dist = abs(nf - sf)
-                        if dist < best_dist:
-                            best_dist = dist
-                            best_j = j
-                # Smooth toward matched peak, or fade out if no match.
-                if best_j >= 0 and best_dist < sf * 0.3:  # Within 30% of freq.
-                    nf, nm = peaks[best_j]
-                    used.add(best_j)
-                    new_smooth.append((sf + alpha * (nf - sf),
-                                       sm + alpha * (nm - sm)))
-                else:
-                    new_smooth.append((sf, sm - 2.0))  # Fade magnitude.
-
-            # Add unmatched new peaks.
-            for j, (nf, nm) in enumerate(peaks):
-                if j not in used and len(new_smooth) < MAX_PEAKS:
-                    new_smooth.append((nf, nm))
-
-            # Remove faded peaks and sort.
-            new_smooth = [(f, m) for f, m in new_smooth if m > -150]
-            new_smooth.sort(key=lambda p: p[1], reverse=True)
-            self._smooth_peaks = new_smooth[:MAX_PEAKS]
+                if abs(nf - sf) <= tolerance:
+                    nm = sm + alpha * (nm - sm)
+                    break
+            new_smooth.append((nf, nm))
+        new_smooth.sort(key=lambda p: p[1], reverse=True)
+        self._smooth_peaks = new_smooth
 
         # Render markers.
         for i in range(MAX_PEAKS):

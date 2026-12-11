@@ -25,6 +25,116 @@ class ChannelInfo:
     offset_v:   float = 0.0     # Voltage of code 0 (center of the range)
     probe:      float = 1.0     # Probe attenuation (already included in resolution/offset_v)
 
+# Analysis Helpers ---------------------------------------------------------------------------------
+
+def top_base(v, resolution=None):
+    """Top and base levels of a signal (volts): mean of the most populated histogram bin of the upper
+    and of the lower half; the maximum/minimum when the half has no flat part (sine, triangle, ramp:
+    less than 5% of its samples in the bin). Bins are whole numbers of ADC codes (resolution)."""
+    v = np.asarray(v, dtype=np.float64)
+    if not len(v):
+        return 0.0, 0.0
+    vmin, vmax = float(np.min(v)), float(np.max(v))
+    span = vmax - vmin
+    if span <= 0:
+        return vmax, vmin
+    width = span/64
+    lo    = vmin
+    if resolution and resolution > 0:
+        width = max(1, int(np.ceil(span/resolution/64)))*resolution
+        lo    = vmin - resolution/2
+    n_bins = max(2, int(np.ceil((vmax - lo)/width + 1e-9)))
+    index  = np.minimum(((v - lo)/width).astype(np.int64), n_bins - 1)
+    mid    = (vmin + vmax)/2
+    upper  = v >= mid
+    levels = []
+    for half, extreme in ((upper, vmax), (~upper, vmin)):
+        n_half = int(np.count_nonzero(half))
+        if not n_half:
+            levels.append(extreme)
+            continue
+        h = np.bincount(index[half], minlength=n_bins)
+        b = int(np.argmax(h))
+        if h[b] < 0.05*n_half:
+            levels.append(extreme)
+        else:
+            levels.append(float(np.mean(v[half & (index == b)])))
+    return levels[0], levels[1]
+
+def schmitt(v, mid, hyst):
+    """Logic state of a signal (bool array) with hysteresis: high above mid + hyst, low below
+    mid - hyst, unchanged in between (before the first known state: compared to mid)."""
+    v     = np.asarray(v, dtype=np.float64)
+    known = (v > mid + hyst) | (v < mid - hyst)
+    last  = np.maximum.accumulate(np.where(known, np.arange(len(v)), -1))
+    state = v[np.maximum(last, 0)] > mid
+    return np.where(last >= 0, state, v > mid)
+
+def _rising_edges(v, mid, hyst, low=None, high=None):
+    """Rising edges of v through mid with hysteresis (mid - hyst to mid + hyst).
+
+    Returns (t_mid, t_low, t_high) in samples (interpolated): the crossing of mid (mean of the first
+    and of the last one of the edge, for noisy edges), and when low/high are given the last crossing
+    of low before it and the first crossing of high after it (NaN when the signal does not reach the
+    level between this edge and its neighbours)."""
+    n     = len(v)
+    empty = np.zeros(0)
+    if n < 2:
+        return empty, empty, empty
+    index = np.arange(n)
+    state = np.where(v > mid + hyst, 1, np.where(v < mid - hyst, -1, 0))
+    known = np.flatnonzero(state)
+    if len(known) < 2:
+        return empty, empty, empty
+    s    = state[known]
+    k    = np.flatnonzero((s[:-1] < 0) & (s[1:] > 0))
+    a, b = known[k], known[k + 1]  # Last sample below the band, first sample above it.
+    if not len(a):
+        return empty, empty, empty
+
+    def last_below(level):  # Last index <= i with v < level (-1: none).
+        return np.maximum.accumulate(np.where(v < level, index, -1))
+    def first_at(level):    # First index >= i with v >= level (n: none).
+        return np.minimum.accumulate(np.where(v >= level, index, n)[::-1])[::-1]
+    def cross(i, level):    # Crossing of level between the samples i and i + 1.
+        d = v[i + 1] - v[i]
+        return i + np.where(d != 0, (level - v[i])/np.where(d != 0, d, 1.0), 0.5)
+
+    first = first_at(mid)[a] - 1
+    last  = last_below(mid)[b]
+    t_mid = 0.5*(cross(first, mid) + cross(last, mid))
+    t_low = t_high = np.full(len(a), np.nan)
+    if low is not None and high is not None:
+        j  = last_below(low)[b]
+        ok = j >= np.concatenate(([0], b[:-1]))
+        j  = np.clip(j, 0, n - 2)
+        t_low = np.where(ok, cross(j, low), np.nan)
+        m  = first_at(high)[a]
+        ok = (m < n) & (m <= np.concatenate((a[1:], [n])))
+        m  = np.clip(m, 1, n - 1)
+        t_high = np.where(ok, cross(m - 1, high), np.nan)
+    return t_mid, t_low, t_high
+
+def edges_period(edges):
+    """Period (in samples) from the times of the edges of one direction: time between the first and
+    the last one over the number of periods. Each interval counts for its number of median
+    periods: 0 for an edge seen twice (noise), 2 for a missed one. 0 without 2 edges."""
+    edges = np.asarray(edges, dtype=np.float64)
+    if len(edges) < 2 or edges[-1] <= edges[0]:
+        return 0.0
+    intervals = np.diff(edges)
+    median    = float(np.median(intervals))
+    count     = int(np.sum(np.round(intervals/median))) if median > 0 else 0
+    if count < 1:
+        count = len(intervals)
+    return float((edges[-1] - edges[0])/count)
+
+def hysteresis_edges(v, mid, hyst):
+    """Edges of a signal through mid with hysteresis: (rising, falling) times in samples (float,
+    interpolated). The two lists alternate."""
+    v = np.asarray(v, dtype=np.float64)
+    return _rising_edges(v, mid, hyst)[0], _rising_edges(-v, -mid, hyst)[0]
+
 # Waveform -----------------------------------------------------------------------------------------
 
 @dataclass
@@ -42,6 +152,8 @@ class Waveform:
     trigger_index:    Optional[int] = None  # Sample of the trigger (None: not triggered).
     trigger_fraction: float = 0.0           # Sub-sample position of the trigger (0..1).
     mode:        str   = "sample"           # "sample", "peak" (min/max pairs), "hires".
+    clipped_channels: Optional[frozenset] = None  # Channels at the limits of the ADC, when the raw data
+                                                  # can no longer tell (average of captures); else None.
 
     @classmethod
     def from_volts(cls, volts, sample_rate=1e9, range_v=None, **kwargs):
@@ -85,16 +197,38 @@ class Waveform:
         return self.raw_data[ch].astype(np.float64) * info.resolution + info.offset_v
 
     def clipped(self, ch):
-        """True when the channel reaches the limits of the ADC range (8-bit raw data only)."""
+        """True when the channel reaches the limits of the ADC range: 8-bit codes, 16-bit codes of
+        the high resolution mode (8-bit codes * 256), or the channels listed in clipped_channels
+        (processed data, e.g. the average of captures)."""
+        if self.clipped_channels is not None:
+            return ch in self.clipped_channels
         raw = self.raw_data[ch]
-        if raw.dtype != np.int8 or not len(raw):
+        if not len(raw):
             return False
-        return bool(raw.min() <= -128 or raw.max() >= 127)
+        if raw.dtype == np.int8:
+            return bool(raw.min() <= -128 or raw.max() >= 127)
+        if raw.dtype == np.int16:
+            return bool(raw.min() <= -128*256 or raw.max() >= 127*256)
+        return False
+
+    def analysis_view(self, ch):
+        """(volts, sample_rate) of a channel for measurements, spectrum and decoders.
+
+        A peak detect waveform is min,max pairs at twice the rate: as samples they alternate at half
+        the sample rate, which is not in the signal. Its view is the mean of each pair at
+        sample_rate/2 (approximate: the extremes are in voltage(), the RMS of the noise is lost).
+        The other modes: voltage(ch) and sample_rate."""
+        v = self.voltage(ch)
+        if self.mode != "peak" or len(v) < 2:
+            return v, self.sample_rate
+        pairs = v[:len(v) & ~1].reshape(-1, 2)
+        return pairs.mean(axis=1), self.sample_rate/2
 
     def replace(self, raw_data, **kwargs):
         """Copy with other raw data (same channels/timing unless overridden)."""
         fields = dict(channels=self.channels, sample_rate=self.sample_rate, timestamp=self.timestamp,
-            trigger_index=self.trigger_index, trigger_fraction=self.trigger_fraction, mode=self.mode)
+            trigger_index=self.trigger_index, trigger_fraction=self.trigger_fraction, mode=self.mode,
+            clipped_channels=self.clipped_channels)
         fields.update(kwargs)
         return Waveform(raw_data=raw_data, **fields)
 
@@ -115,29 +249,33 @@ class Waveform:
         Returns:
             (frequencies, magnitudes_db): Tuple of numpy arrays.
                 frequencies: Hz array (positive frequencies only).
-                magnitudes_db: Magnitude in dB (20*log10).
+                magnitudes_db: Amplitude in dB re 1 V peak (20*log10): a sine of 1 V amplitude on
+                    a bin reads 0 dB with every window (-3.01 dB for dBV RMS), 1 V DC reads 0 dB.
+
+        Peak detect waveforms: spectrum of analysis_view() (half the points, up to sample_rate/4).
         """
-        v = self.voltage(ch)
+        v, sample_rate = self.analysis_view(ch)
         n = len(v)
+        if n == 0:
+            return np.zeros(0), np.zeros(0)
 
         # Apply window.
-        if window == "hanning":
-            w = np.hanning(n)
-        elif window == "blackman":
+        if window == "blackman":
             w = np.blackman(n)
         elif window == "rectangular":
             w = np.ones(n)
         else:
             w = np.hanning(n)
-
-        windowed = v * w
+        gain = float(np.sum(w))
+        if gain <= 0:  # Windows of 1 or 2 points are all zeros.
+            w, gain = np.ones(n), float(n)
 
         # Compute FFT.
-        fft_vals = np.fft.rfft(windowed)
-        freqs    = np.fft.rfftfreq(n, d=1.0 / self.sample_rate)
+        fft_vals = np.fft.rfft(v * w)
+        freqs    = np.fft.rfftfreq(n, d=1.0 / sample_rate)
 
-        # Magnitude in dB (avoid log(0)).
-        magnitude = np.abs(fft_vals) * 2.0 / n
+        # Amplitude in dB, corrected for the gain of the window (avoid log(0)).
+        magnitude = np.abs(fft_vals) * 2.0 / gain
         magnitude[0] /= 2.0  # DC component.
         magnitude_db = 20 * np.log10(np.maximum(magnitude, 1e-12))
 
@@ -182,9 +320,15 @@ class Waveform:
         """Compute all auto-measurements for a channel.
 
         Returns:
-            Dict of measurement name -> value.
+            Dict of measurement name -> value. A time measurement that could not be made (no edge,
+            no period) is 0.
+
+        Vmax/Vmin/Vpp are the extremes of the samples (the min/max pairs of a peak detect waveform);
+        the rest is measured on analysis_view(). Edges are found with a hysteresis of +/-10% of the
+        amplitude around the middle and their times are interpolated between the samples.
         """
-        v = self.voltage(ch)
+        full = self.voltage(ch)
+        v, sample_rate = self.analysis_view(ch)
         n = len(v)
         _zero = {"Vmax": 0, "Vmin": 0, "Vpp": 0, "Vtop": 0, "Vbase": 0, "Vamp": 0,
                  "Vmean": 0, "Vrms": 0, "Overshoot": 0, "Preshoot": 0,
@@ -193,59 +337,55 @@ class Waveform:
         if n < 4:
             return _zero
 
-        dt = 1.0 / self.sample_rate
+        dt = 1.0 / sample_rate
 
         # Voltage measurements.
-        vmin = float(np.min(v))
-        vmax = float(np.max(v))
+        vmin = float(np.min(full))
+        vmax = float(np.max(full))
         vpp = vmax - vmin
         vmean = float(np.mean(v))
         vrms = float(np.sqrt(np.mean(v ** 2)))
 
         # Vtop/Vbase (histogram method: top and bottom clusters).
-        hist, bin_edges = np.histogram(v, bins=64)
-        bin_centers = (bin_edges[:-1] + bin_edges[1:]) / 2
-        mid = len(hist) // 2
-        vbase = float(bin_centers[np.argmax(hist[:mid])])
-        vtop = float(bin_centers[mid + np.argmax(hist[mid:])])
+        vtop, vbase = top_base(v, self.channels[ch].resolution)
         vamp = vtop - vbase
 
         # Overshoot / Preshoot (%).
         overshoot = ((vmax - vtop) / vamp * 100) if vamp > 0 else 0
         preshoot = ((vbase - vmin) / vamp * 100) if vamp > 0 else 0
 
-        # Time measurements using threshold crossings.
-        mid_level = (vtop + vbase) / 2
-        low_level = vbase + 0.1 * vamp
-        high_level = vtop - 0.1 * vamp
+        freq = period = rise_time = fall_time = pos_width = neg_width = duty = 0.0
+        if vamp > 0:
+            mid_level  = (vtop + vbase) / 2
+            low_level  = vbase + 0.1 * vamp
+            high_level = vtop - 0.1 * vamp
+            hyst       = 0.1 * vamp
+            rising, r_low, r_high  = _rising_edges(v, mid_level, hyst, low_level, high_level)
+            falling, f_high, f_low = _rising_edges(-v, -mid_level, hyst, -high_level, -low_level)
 
-        # Frequency / Period.
-        # Rising crossings of the mid level, with hysteresis (20% of the amplitude) so that the noise
-        # around the level does not add crossings.
-        centered = v - mid_level
-        hyst  = 0.1 * vamp
-        state = np.where(centered > hyst, 1, np.where(centered < -hyst, -1, 0))
-        known = np.flatnonzero(state)
-        rising_crossings = []
-        if len(known) >= 2:
-            s_known = state[known]
-            rising_crossings = known[1:][(s_known[:-1] < 0) & (s_known[1:] > 0)]
+            # Frequency / Period: time between the first and the last edge of the same direction,
+            # over the number of periods given by the median period (an edge counted twice on a
+            # noisy signal does not change it).
+            edges = rising if len(rising) >= len(falling) else falling
+            period = float(edges_period(edges) * dt)
+            freq   = 1.0 / period if period > 0 else 0.0
 
-        freq = 0.0
-        period = 0.0
-        if len(rising_crossings) >= 2:
-            periods = np.diff(rising_crossings) * dt
-            period = float(np.mean(periods))
-            freq = 1.0 / period if period > 0 else 0
+            # Rise time (10% to 90%) and fall time (90% to 10%).
+            rise_time = self._mean_positive((r_high - r_low) * dt)
+            fall_time = self._mean_positive((f_low - f_high) * dt)
 
-        # Rise time (10% to 90%).
-        rise_time = self._measure_transition_time(v, low_level, high_level, dt, rising=True)
-
-        # Fall time (90% to 10%).
-        fall_time = self._measure_transition_time(v, high_level, low_level, dt, rising=False)
-
-        # Pulse widths and duty cycle.
-        pos_width, neg_width, duty = self._measure_pulse_widths(v, mid_level, dt)
+            # Pulse widths (between consecutive edges at the middle) and duty cycle.
+            times = np.concatenate((rising, falling))
+            kinds = np.concatenate((np.ones(len(rising), dtype=bool), np.zeros(len(falling), dtype=bool)))
+            order = np.argsort(times, kind="stable")
+            times, kinds = times[order], kinds[order]
+            widths = np.diff(times) * dt
+            pos_width = self._median_positive(widths[kinds[:-1] & ~kinds[1:]])
+            neg_width = self._median_positive(widths[~kinds[:-1] & kinds[1:]])
+            if period > 0 and pos_width > 0:
+                duty = min(pos_width / period * 100, 100.0)
+            elif pos_width > 0 and neg_width > 0:
+                duty = pos_width / (pos_width + neg_width) * 100
 
         return {
             "Vmax":      vmax,
@@ -268,61 +408,18 @@ class Waveform:
         }
 
     @staticmethod
-    def _measure_transition_time(v, level_start, level_end, dt, rising=True):
-        """Measure average transition time between two levels."""
-        n = len(v)
-        times = []
-        i = 0
-        while i < n - 1:
-            if rising:
-                if v[i] <= level_start and v[i + 1] > level_start:
-                    start = i
-                    j = i + 1
-                    while j < n and v[j] < level_end:
-                        j += 1
-                    if j < n:
-                        times.append((j - start) * dt)
-                    i = j
-                else:
-                    i += 1
-            else:
-                if v[i] >= level_start and v[i + 1] < level_start:
-                    start = i
-                    j = i + 1
-                    while j < n and v[j] > level_end:
-                        j += 1
-                    if j < n:
-                        times.append((j - start) * dt)
-                    i = j
-                else:
-                    i += 1
-        return float(np.mean(times)) if times else 0.0
+    def _mean_positive(values):
+        """Mean of the valid (finite, > 0) values, 0 when there is none."""
+        values = np.asarray(values, dtype=np.float64)
+        values = values[np.isfinite(values) & (values > 0)]
+        return float(np.mean(values)) if len(values) else 0.0
 
     @staticmethod
-    def _measure_pulse_widths(v, threshold, dt):
-        """Measure positive/negative pulse widths and duty cycle."""
-        above = v >= threshold
-        edges = np.where(np.diff(above.astype(np.int8)))[0]
-
-        if len(edges) < 2:
-            return 0.0, 0.0, 0.0
-
-        pos_widths = []
-        neg_widths = []
-
-        for i in range(len(edges) - 1):
-            width = (edges[i + 1] - edges[i]) * dt
-            if above[edges[i] + 1]:
-                pos_widths.append(width)
-            else:
-                neg_widths.append(width)
-
-        pos_w = float(np.mean(pos_widths)) if pos_widths else 0.0
-        neg_w = float(np.mean(neg_widths)) if neg_widths else 0.0
-        total = pos_w + neg_w
-        duty = (pos_w / total * 100) if total > 0 else 0.0
-
-        return pos_w, neg_w, duty
+    def _median_positive(values):
+        """Median of the valid (finite, > 0) values, 0 when there is none."""
+        values = np.asarray(values, dtype=np.float64)
+        values = values[np.isfinite(values) & (values > 0)]
+        return float(np.median(values)) if len(values) else 0.0
 
     def __repr__(self):
         chs = ", ".join(f"CH{c}" for c in self.channel_list)

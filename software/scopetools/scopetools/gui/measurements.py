@@ -17,9 +17,22 @@ ALL_MEASUREMENTS     = VOLTAGE_MEASUREMENTS + TIME_MEASUREMENTS
 DEFAULT_DISPLAY = ["Vpp", "Vrms", "Freq", "Duty"]
 STATS_DEPTH = 128
 
-def _fmt(key, value):
-    """Format measurement value with proper engineering units."""
-    if value is None or value == 0:
+def _valid(key, value):
+    """False for "not measured": None, NaN, and 0 for the time measurements (Waveform.measure()
+    returns 0 when it found no edge/period; 0 is a value for a voltage)."""
+    if value is None:
+        return False
+    try:
+        if not np.isfinite(value):
+            return False
+    except TypeError:
+        return False
+    return not (key in TIME_MEASUREMENTS and value == 0)
+
+def _fmt(key, value, statistic=False):
+    """Format measurement value with proper engineering units ("---": not measured).
+    statistic: the value is a statistic (standard deviation...), for which 0 is a value."""
+    if not (_valid(key, value) or (statistic and value is not None and np.isfinite(value))):
         return "---"
     if key in ("Freq",):
         if value >= 1e6:   return f"{value/1e6:.2f}M"
@@ -123,26 +136,27 @@ class MeasurementsPanel:
                 key = self.displayed[i]
                 val = measurements.get(key, 0)
 
-                # Accumulate stats.
+                # Accumulate stats (of the measurements that were made only).
                 if key not in self._stats[ch]:
                     self._stats[ch][key] = []
-                self._stats[ch][key].append(val)
+                if _valid(key, val):
+                    self._stats[ch][key].append(val)
                 if len(self._stats[ch][key]) > STATS_DEPTH:
                     self._stats[ch][key] = self._stats[ch][key][-STATS_DEPTH:]
 
                 vals = self._stats[ch][key]
                 count = len(vals)
-                mean_v = np.mean(vals) if count > 0 else 0
-                min_v = np.min(vals) if count > 0 else 0
-                max_v = np.max(vals) if count > 0 else 0
-                std_v = np.std(vals) if count > 1 else 0
+                mean_v = np.mean(vals) if count > 0 else None
+                min_v = np.min(vals) if count > 0 else None
+                max_v = np.max(vals) if count > 0 else None
+                std_v = np.std(vals) if count > 1 else None
 
                 dpg.set_value(f"meas_cell_{i}_0", key)
                 dpg.set_value(f"meas_cell_{i}_1", _fmt(key, val))
                 dpg.set_value(f"meas_cell_{i}_2", _fmt(key, mean_v))
                 dpg.set_value(f"meas_cell_{i}_3", _fmt(key, min_v))
                 dpg.set_value(f"meas_cell_{i}_4", _fmt(key, max_v))
-                dpg.set_value(f"meas_cell_{i}_5", _fmt(key, std_v))
+                dpg.set_value(f"meas_cell_{i}_5", _fmt(key, std_v, statistic=True))
                 dpg.set_value(f"meas_cell_{i}_6", str(count))
 
                 # Color the cells.

@@ -54,8 +54,16 @@ class SpectralPanel:
         if self.channel not in waveform.raw_data:
             return
 
-        voltage = waveform.voltage(self.channel)
-        result = measure_spectral(voltage, waveform.sample_rate)
+        voltage, sample_rate = waveform.analysis_view(self.channel)
+        result = measure_spectral(voltage, sample_rate)
+
+        if not result.valid:
+            # Too few periods of the signal in the capture (or no signal): no figure.
+            for tag, name in (("spectral_thd", "THD:  "), ("spectral_snr", "SNR:  "), ("spectral_sinad", "SINAD:"),
+                ("spectral_enob", "ENOB: "), ("spectral_sfdr", "SFDR: ")):
+                dpg.set_value(tag, f"{name} ---")
+            dpg.set_value("spectral_fund", f"Fund:  --- ({result.reason})")
+            return
 
         dpg.set_value("spectral_thd",   f"THD:   {result.thd:.4f}% ({result.thd_db:.1f}dB)")
         dpg.set_value("spectral_snr",   f"SNR:   {result.snr:.1f} dB")

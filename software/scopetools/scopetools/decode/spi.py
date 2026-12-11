@@ -9,6 +9,8 @@
 import numpy as np
 from dataclasses import dataclass
 
+from scopetools.core.waveform import schmitt
+
 # SPI Decoder --------------------------------------------------------------------------------------
 
 @dataclass
@@ -37,7 +39,7 @@ def decode_spi(clk_voltage, mosi_voltage, miso_voltage=None, cs_voltage=None,
         miso_voltage:  MISO channel voltage array (optional).
         cs_voltage:    CS channel voltage array (optional).
         sample_rate:   Sample rate in Sa/s.
-        threshold:     Voltage threshold. Auto-detected if None.
+        threshold:     Voltage threshold of all the lines. Auto-detected per line if None.
         cpol:          Clock polarity (0 or 1).
         cpha:          Clock phase (0 or 1).
         word_size:     Bits per word (default: 8).
@@ -48,19 +50,29 @@ def decode_spi(clk_voltage, mosi_voltage, miso_voltage=None, cs_voltage=None,
     """
     n = len(clk_voltage)
 
-    # Auto-detect threshold.
-    if threshold is None:
-        all_data = np.concatenate([clk_voltage, mosi_voltage])
-        threshold = (np.min(all_data) + np.max(all_data)) / 2.0
-
-    # Digitize signals.
-    clk_dig  = (clk_voltage > threshold).astype(np.int8)
-    mosi_dig = (mosi_voltage > threshold).astype(np.int8)
-    miso_dig = (miso_voltage > threshold).astype(np.int8) if miso_voltage is not None else None
+    # Logic levels with hysteresis, one threshold per line (the lines can have different levels):
+    # the middle of the line, or the one of the clock for a line that does not move.
+    clk_voltage = np.asarray(clk_voltage, dtype=np.float64)
+    clk_span = float(np.max(clk_voltage) - np.min(clk_voltage)) if n else 0.0
+    clk_mid  = float(np.max(clk_voltage) + np.min(clk_voltage)) / 2.0 if n else 0.0
+    def digitize(voltage):
+        voltage = np.asarray(voltage, dtype=np.float64)
+        span = float(np.max(voltage) - np.min(voltage))
+        mid  = float(np.max(voltage) + np.min(voltage)) / 2.0
+        if threshold is not None:
+            mid = threshold
+        elif span < 0.2 * clk_span:
+            mid, span = clk_mid, clk_span
+        return schmitt(voltage, mid, 0.1 * span).astype(np.int8)
+    if n == 0:
+        return []
+    clk_dig  = digitize(clk_voltage)
+    mosi_dig = digitize(mosi_voltage)
+    miso_dig = digitize(miso_voltage) if miso_voltage is not None else None
 
     # CS: if provided, find active regions.
     if cs_voltage is not None:
-        cs_dig = (cs_voltage > threshold).astype(np.int8)
+        cs_dig = digitize(cs_voltage)
         if cs_active_low:
             cs_active = (cs_dig == 0)
         else:
@@ -83,6 +95,12 @@ def decode_spi(clk_voltage, mosi_voltage, miso_voltage=None, cs_voltage=None,
     # Filter edges by CS active.
     sample_edges = sample_edges[sample_edges < n]
     sample_edges = sample_edges[cs_active[sample_edges]]
+    # CS already active at the start of the capture: the transaction began before it, its first
+    # bits are missing and the words cannot be aligned. It is dropped.
+    if cs_voltage is not None and cs_active[0]:
+        inactive = np.flatnonzero(~cs_active)
+        first = inactive[0] if len(inactive) else n
+        sample_edges = sample_edges[sample_edges > first]
 
     if len(sample_edges) == 0:
         return []

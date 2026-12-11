@@ -9,6 +9,8 @@
 import numpy as np
 from dataclasses import dataclass
 
+from scopetools.core.waveform import top_base, hysteresis_edges, edges_period
+
 # High-Precision Frequency Counter -----------------------------------------------------------------
 
 @dataclass
@@ -30,8 +32,8 @@ class CounterResult:
 class FrequencyCounter:
     """Dedicated high-precision frequency counter.
 
-    Uses interpolated zero-crossing with reciprocal counting for
-    maximum precision. Accumulates measurements for statistics.
+    Uses interpolated threshold crossings (edges found with hysteresis) with reciprocal counting
+    for maximum precision. Accumulates measurements for statistics.
     """
     def __init__(self):
         self.channel = 0
@@ -49,78 +51,49 @@ class FrequencyCounter:
         if waveform is None or self.channel not in waveform.raw_data:
             return CounterResult()
 
-        voltage = waveform.voltage(self.channel)
-        sr = waveform.sample_rate
+        voltage, sr = waveform.analysis_view(self.channel)
         n = len(voltage)
 
         if n < 4:
             return CounterResult()
 
-        # Auto-threshold: midpoint of signal.
+        # Auto-threshold: middle of the top and base levels (a glitch does not move it).
+        vtop, vbase = top_base(voltage, waveform.channels[self.channel].resolution)
         if self.auto_threshold:
-            self.threshold = float((np.max(voltage) + np.min(voltage)) / 2)
-
+            self.threshold = float((vtop + vbase) / 2)
         threshold = self.threshold
 
-        # Find crossings with hysteresis to reject noise bouncing.
-        # State machine: LOW -> RISING -> HIGH -> FALLING -> LOW.
-        vpp = np.max(voltage) - np.min(voltage)
-        hyst = vpp * 0.1  # 10% of Vpp hysteresis band.
-        thresh_hi = threshold + hyst
-        thresh_lo = threshold - hyst
-
-        rising_times = []
-        falling_times = []
-        state = "low" if voltage[0] < threshold else "high"
-
-        for i in range(n - 1):
-            if state == "low":
-                # In low state: look for rising crossing of threshold.
-                if voltage[i] < threshold and voltage[i + 1] >= threshold:
-                    frac = (threshold - voltage[i]) / (voltage[i + 1] - voltage[i] + 1e-30)
-                    rising_times.append((i + frac) / sr)
-                    state = "rising"
-            elif state == "rising":
-                # Must go above thresh_hi to confirm the transition.
-                if voltage[i] >= thresh_hi:
-                    state = "high"
-                elif voltage[i] < thresh_lo:
-                    state = "low"  # False alarm, went back down.
-            elif state == "high":
-                # In high state: look for falling crossing of threshold.
-                if voltage[i] >= threshold and voltage[i + 1] < threshold:
-                    frac = (voltage[i] - threshold) / (voltage[i] - voltage[i + 1] + 1e-30)
-                    falling_times.append((i + frac) / sr)
-                    state = "falling"
-            elif state == "falling":
-                if voltage[i] <= thresh_lo:
-                    state = "low"
-                elif voltage[i] > thresh_hi:
-                    state = "high"  # False alarm.
+        # Edges with hysteresis (Schmitt trigger: +/-10% of the amplitude around the threshold, an
+        # edge needs the whole swing), timed at the interpolated crossing of the threshold.
+        hyst = 0.1 * (vtop - vbase)
+        if hyst <= 0:
+            return CounterResult()
+        rising, falling = hysteresis_edges(voltage, threshold, hyst)
+        rising_times  = rising / sr
+        falling_times = falling / sr
 
         if len(rising_times) < 2:
             return CounterResult(edge_count=len(rising_times))
 
         # Reciprocal counting: measure total time over many periods.
-        periods = np.diff(rising_times)
-        total_time = rising_times[-1] - rising_times[0]
-        n_periods = len(periods)
-        avg_period = total_time / n_periods
+        total_time = float(rising_times[-1] - rising_times[0])
+        avg_period = edges_period(rising) / sr
+        if avg_period <= 0:
+            return CounterResult(edge_count=len(rising_times))
 
-        frequency = 1.0 / avg_period if avg_period > 0 else 0
+        frequency = 1.0 / avg_period
         precision = 1.0 / (total_time * sr) * frequency if total_time > 0 else 0
 
-        # Duty cycle from rising/falling pairs.
+        # Duty cycle: high time from each rising edge to the falling edge before the next one.
         duty = 0.0
-        if rising_times and falling_times:
-            high_times = []
-            for rt in rising_times:
-                for ft in falling_times:
-                    if ft > rt:
-                        high_times.append(ft - rt)
-                        break
-            if high_times and avg_period > 0:
-                duty = float(np.mean(high_times) / avg_period * 100)
+        if len(falling_times):
+            k     = np.searchsorted(falling_times, rising_times, side="right")
+            ok    = k < len(falling_times)
+            high  = falling_times[k[ok]] - rising_times[ok]
+            limit = np.append(np.diff(rising_times), np.inf)[ok]
+            high  = high[high < limit]
+            if len(high):
+                duty = float(min(np.median(high) / avg_period * 100, 100.0))
 
         # Accumulate statistics.
         self._history.append(frequency)

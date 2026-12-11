@@ -48,6 +48,7 @@ class CounterPanel:
         r = self.counter.measure(waveform)
         if r.frequency <= 0:
             dpg.set_value("cnt_freq", "--- Hz")
+            dpg.set_value("cnt_detail", "")
             return
 
         # Format with maximum precision.

@@ -232,7 +232,10 @@ def _load_or_capture(args, channels=None):
     """Helper: load from file or capture live."""
     if args.input:
         from scopetools.export import load
-        return load(args.input), None
+        waveform = load(args.input)
+        if waveform.mode == "peak":
+            raise ValueError("decoding needs a sample or hires capture, not a peak-detect one")
+        return waveform, None
     else:
         scope, bus = get_scope(args)
         chs = channels or [args.channel]

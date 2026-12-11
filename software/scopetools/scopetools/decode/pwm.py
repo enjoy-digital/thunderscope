@@ -9,6 +9,8 @@
 import numpy as np
 from dataclasses import dataclass
 
+from scopetools.core.waveform import top_base, hysteresis_edges
+
 # PWM Decoder --------------------------------------------------------------------------------------
 
 @dataclass
@@ -29,61 +31,60 @@ class PWMPulse:
 def decode_pwm(voltage, sample_rate, threshold=None):
     """Decode PWM signal: measure period, duty cycle, and frequency per cycle.
 
+    The edges are found with hysteresis (+/-10% of the amplitude around the threshold: noise on a
+    slow edge does not make cycles) and timed at the interpolated crossing of the threshold.
+
     Args:
         voltage:     Voltage array.
         sample_rate: Sample rate in Sa/s.
-        threshold:   Voltage threshold. Auto-detected if None.
+        threshold:   Voltage threshold. Auto-detected if None (middle of the top and base levels).
 
     Returns:
         List of PWMPulse objects (one per complete PWM cycle).
     """
+    voltage = np.asarray(voltage, dtype=np.float64)
     n = len(voltage)
     if n < 4:
         return []
 
+    vtop, vbase = top_base(voltage)
     if threshold is None:
-        threshold = (np.max(voltage) + np.min(voltage)) / 2.0
-
-    digital = (voltage > threshold).astype(np.int8)
+        threshold = (vtop + vbase) / 2.0
+    hyst = 0.1 * (vtop - vbase)
+    if hyst <= 0:
+        return []
+    rising, falling = hysteresis_edges(voltage, threshold, hyst)
 
     pulses = []
-    # Find rising edges.
-    rising = []
-    falling = []
-    for i in range(n - 1):
-        if digital[i] == 0 and digital[i + 1] == 1:
-            rising.append(i + 1)
-        elif digital[i] == 1 and digital[i + 1] == 0:
-            falling.append(i + 1)
-
     # Match rising->falling->rising for each complete cycle.
     for ri in range(len(rising) - 1):
         r_start = rising[ri]
         r_end = rising[ri + 1]
         period_s = (r_end - r_start) / sample_rate
 
-        # Find falling edge between these two rising edges.
-        fall = None
-        for f in falling:
-            if r_start < f < r_end:
-                fall = f
-                break
-
-        if fall is not None:
-            high_time = (fall - r_start) / sample_rate
-            duty = high_time / period_s * 100
-            freq = 1.0 / period_s if period_s > 0 else 0
-
+        # Falling edge between these two rising edges.
+        k = np.searchsorted(falling, r_start, side="right")
+        if k < len(falling) and falling[k] < r_end and period_s > 0:
+            high_time = (falling[k] - r_start) / sample_rate
             pulses.append(PWMPulse(
-                timestamp=r_start / sample_rate,
-                sample_idx=r_start,
-                period=period_s,
-                duty_cycle=duty,
-                frequency=freq,
-                pulse_width=high_time,
+                timestamp=float(r_start / sample_rate),
+                sample_idx=int(np.ceil(r_start)),
+                period=float(period_s),
+                duty_cycle=float(high_time / period_s * 100),
+                frequency=float(1.0 / period_s),
+                pulse_width=float(high_time),
             ))
 
     return pulses
+
+
+def pwm_summary(pulses):
+    """(frequency, duty cycle in %) of the cycles as a whole: number of cycles over their time, high
+    time over their time (the mean of the frequencies of the cycles is biased upwards)."""
+    total = sum(p.period for p in pulses)
+    if total <= 0:
+        return 0.0, 0.0
+    return len(pulses) / total, sum(p.pulse_width for p in pulses) / total * 100
 
 
 def format_pwm(pulses, mode="summary"):
@@ -93,9 +94,10 @@ def format_pwm(pulses, mode="summary"):
     if mode == "summary":
         freqs = [p.frequency for p in pulses]
         duties = [p.duty_cycle for p in pulses]
+        freq, duty = pwm_summary(pulses)
         return (f"{len(pulses)} cycles | "
-                f"f={np.mean(freqs):.0f}Hz (std={np.std(freqs):.1f}) | "
-                f"duty={np.mean(duties):.1f}% (std={np.std(duties):.1f}%)")
+                f"f={freq:.0f}Hz (std={np.std(freqs):.1f}) | "
+                f"duty={duty:.1f}% (std={np.std(duties):.1f}%)")
     lines = []
     for p in pulses:
         lines.append(f"[{p.timestamp*1e6:8.1f}us] f={p.frequency:.0f}Hz duty={p.duty_cycle:.1f}%")

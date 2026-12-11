@@ -9,6 +9,8 @@
 import numpy as np
 from dataclasses import dataclass
 
+from scopetools.core.waveform import schmitt
+
 # UART Decoder -------------------------------------------------------------------------------------
 
 @dataclass
@@ -33,6 +35,77 @@ class UARTFrame:
                 f"{'OK' if self.framing_ok else 'FRAME_ERR'})")
 
 
+def _digitize(voltage, threshold=None):
+    """Logic levels (int8) with hysteresis (+/-10% of the swing around the threshold, default: the
+    middle of the signal): the noise on a level or on a slow edge does not make edges."""
+    voltage = np.asarray(voltage, dtype=np.float64)
+    vmin, vmax = (float(np.min(voltage)), float(np.max(voltage))) if len(voltage) else (0.0, 0.0)
+    if threshold is None:
+        threshold = (vmin + vmax) / 2.0
+    return schmitt(voltage, threshold, 0.1 * (vmax - vmin)).astype(np.int8)
+
+
+def _decode_from(digital, first, samples_per_bit, sample_rate, data_bits, parity, stop_bits):
+    """Frames found from the sample `first` on."""
+    n = len(digital)
+    frame_bits = 1 + data_bits + (1 if parity else 0) + stop_bits
+    # Falling edges (idle high -> start bit low): index of the first low sample.
+    starts = np.flatnonzero((digital[:-1] == 1) & (digital[1:] == 0)) + 1
+    frames = []
+    i = first
+    while True:
+        k = np.searchsorted(starts, i)
+        if k >= len(starts):
+            break
+        start_idx = int(starts[k])
+        # Sample at the center of each bit.
+        bit_center = start_idx + samples_per_bit * 0.5
+        # The whole frame (up to the middle of its last stop bit) must be in the capture.
+        if int(bit_center + samples_per_bit * (frame_bits - 1)) >= n:
+            break
+        # Verify start bit is low at center.
+        if digital[int(bit_center)] != 0:
+            i = start_idx + 1
+            continue
+
+        # Read data bits (LSB first).
+        byte_val = 0
+        for bit_n in range(data_bits):
+            if digital[int(bit_center + samples_per_bit * (1 + bit_n))]:
+                byte_val |= (1 << bit_n)
+
+        # Read parity bit (if any).
+        parity_ok = True
+        offset = 1 + data_bits
+        if parity is not None:
+            parity_bit = int(digital[int(bit_center + samples_per_bit * offset)])
+            ones = bin(byte_val).count("1")
+            if parity == "even":
+                parity_ok = ((ones + parity_bit) % 2 == 0)
+            elif parity == "odd":
+                parity_ok = ((ones + parity_bit) % 2 == 1)
+            offset += 1
+
+        # Read stop bit(s).
+        framing_ok = True
+        for stop_n in range(stop_bits):
+            if digital[int(bit_center + samples_per_bit * (offset + stop_n))] != 1:
+                framing_ok = False
+
+        frames.append(UARTFrame(
+            timestamp=start_idx / sample_rate,
+            sample_idx=start_idx,
+            byte_value=byte_val,
+            parity_ok=parity_ok,
+            framing_ok=framing_ok,
+        ))
+
+        # Next start bit: from the middle of the last stop bit (the falling edge of a frame that
+        # follows without idle time is right at its end).
+        i = int(bit_center + samples_per_bit * (frame_bits - 1))
+    return frames
+
+
 def decode_uart(voltage, sample_rate, baud_rate,
                 threshold=None, data_bits=8, parity=None, stop_bits=1,
                 idle_high=True):
@@ -49,92 +122,48 @@ def decode_uart(voltage, sample_rate, baud_rate,
         idle_high:   True if idle state is high (standard RS-232 logic).
 
     Returns:
-        List of UARTFrame objects.
+        List of UARTFrame objects. A frame cut by the end of the capture is not returned.
+
+    A capture that starts inside a frame (no idle time of a frame before the first falling edge)
+    has no known first start bit: the decoder tries the falling edges of the first frame time and
+    keeps the one that gives the fewest framing/parity errors (then the most frames). With idle
+    time between the bytes several alignments can be free of errors: the first one is kept.
     """
     n = len(voltage)
     samples_per_bit = sample_rate / baud_rate
-
-    # Auto-detect threshold as midpoint between min and max.
-    if threshold is None:
-        threshold = (np.min(voltage) + np.max(voltage)) / 2.0
+    if n < 2 or samples_per_bit <= 0:
+        return []
 
     # Convert to digital: 1 = above threshold, 0 = below.
-    digital = (voltage > threshold).astype(np.int8)
+    digital = _digitize(voltage, threshold)
 
     # In standard UART, idle is high (mark), start bit is low (space).
     if not idle_high:
-        digital = 1 - digital
+        digital = (1 - digital).astype(np.int8)
 
-    frames = []
-    i = 0
-
-    while i < n - int(samples_per_bit * (1 + data_bits + (1 if parity else 0) + stop_bits)):
-        # Look for falling edge (idle high -> start bit low).
-        if digital[i] == 1 and digital[i + 1] == 0:
-            # Found potential start bit. Sample at center of each bit.
-            start_idx = i + 1
-            bit_center = start_idx + samples_per_bit * 0.5
-
-            # Verify start bit is low at center.
-            center_sample = int(bit_center)
-            if center_sample >= n or digital[center_sample] != 0:
-                i += 1
-                continue
-
-            # Read data bits (LSB first).
-            byte_val = 0
-            valid = True
-            for bit_n in range(data_bits):
-                sample_pos = int(bit_center + samples_per_bit * (1 + bit_n))
-                if sample_pos >= n:
-                    valid = False
-                    break
-                if digital[sample_pos]:
-                    byte_val |= (1 << bit_n)
-
-            if not valid:
-                break
-
-            # Read parity bit (if any).
-            parity_ok = True
-            parity_offset = 1 + data_bits
-            if parity is not None:
-                sample_pos = int(bit_center + samples_per_bit * parity_offset)
-                if sample_pos < n:
-                    parity_bit = digital[sample_pos]
-                    ones = bin(byte_val).count("1")
-                    if parity == "even":
-                        parity_ok = ((ones + parity_bit) % 2 == 0)
-                    elif parity == "odd":
-                        parity_ok = ((ones + parity_bit) % 2 == 1)
-                parity_offset += 1
-
-            # Read stop bit(s).
-            framing_ok = True
-            for stop_n in range(stop_bits):
-                sample_pos = int(bit_center + samples_per_bit * (parity_offset + stop_n))
-                if sample_pos < n and digital[sample_pos] != 1:
-                    framing_ok = False
-
-            timestamp = start_idx / sample_rate
-            frames.append(UARTFrame(
-                timestamp=timestamp,
-                sample_idx=start_idx,
-                byte_value=byte_val,
-                parity_ok=parity_ok,
-                framing_ok=framing_ok,
-            ))
-
-            # Advance past this frame.
-            i = int(start_idx + samples_per_bit * (1 + data_bits + (1 if parity else 0) + stop_bits))
-        else:
-            i += 1
-
-    return frames
+    frame_len = samples_per_bit * (1 + data_bits + (1 if parity else 0) + stop_bits)
+    starts = np.flatnonzero((digital[:-1] == 1) & (digital[1:] == 0)) + 1
+    if not len(starts):
+        return []
+    args = (samples_per_bit, sample_rate, data_bits, parity, stop_bits)
+    # Idle for a frame before the first edge (all high): it is a start bit.
+    if starts[0] >= frame_len and digital[:starts[0]].all():
+        return _decode_from(digital, 0, *args)
+    best = None
+    for start in starts[starts < starts[0] + frame_len]:
+        frames = _decode_from(digital, int(start) - 1, *args)
+        errors = sum(1 for f in frames if not (f.framing_ok and f.parity_ok))
+        key    = (errors, -len(frames))
+        if best is None or key < best[0]:
+            best = (key, frames)
+    return best[1]
 
 
 def auto_detect_baud(voltage, sample_rate, threshold=None, idle_high=True):
-    """Attempt to auto-detect UART baud rate from the shortest pulse width.
+    """Attempt to auto-detect UART baud rate from the widths of the pulses.
+
+    The bit time starts from the short pulses (5th percentile of the widths: a glitch is not a
+    bit) and is refined over all the pulses, each one being a whole number of bits.
 
     Args:
         voltage:     numpy array of voltage values.
@@ -143,34 +172,34 @@ def auto_detect_baud(voltage, sample_rate, threshold=None, idle_high=True):
         idle_high:   True if idle state is high.
 
     Returns:
-        Estimated baud rate (rounded to nearest standard rate), or 0 if detection fails.
+        Estimated baud rate (nearest standard rate, by ratio), or 0 if detection fails.
     """
-    if threshold is None:
-        threshold = (np.min(voltage) + np.max(voltage)) / 2.0
-
-    digital = (voltage > threshold).astype(np.int8)
-    if not idle_high:
-        digital = 1 - digital
+    if len(voltage) < 2:
+        return 0
+    digital = _digitize(voltage, threshold)
 
     # Find edges.
     edges = np.where(np.diff(digital) != 0)[0]
     if len(edges) < 2:
         return 0
 
-    # Shortest pulse = 1 bit period.
-    pulse_widths = np.diff(edges)
-    min_width = np.min(pulse_widths)
-    bit_period = min_width / sample_rate
-
-    if bit_period <= 0:
+    widths = np.diff(edges).astype(np.float64)
+    bit = float(np.percentile(widths, 5))
+    if bit <= 0:
         return 0
+    for _ in range(4):
+        bits = np.round(widths / bit)
+        keep = (bits >= 1) & (bits <= 10)  # A frame has at most 10 identical bits in a row.
+        if not keep.any():
+            break
+        bit = float(np.sum(widths[keep]) / np.sum(bits[keep]))
 
-    raw_baud = 1.0 / bit_period
+    raw_baud = sample_rate / bit
 
-    # Round to nearest standard baud rate.
+    # Nearest standard baud rate (ratio: the rates are a geometric series).
     standard_bauds = [300, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200,
                       230400, 460800, 921600, 1000000, 2000000, 3000000]
-    return min(standard_bauds, key=lambda b: abs(b - raw_baud))
+    return min(standard_bauds, key=lambda b: abs(np.log(b / raw_baud)))
 
 
 def format_decoded(frames, mode="hex"):

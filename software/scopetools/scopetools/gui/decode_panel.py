@@ -46,8 +46,11 @@ class DecodePanel:
     def _on_baud(self, sender, value):
         self.baud = value
 
-    def decode(self, waveform):
+    def decode(self, waveform, t0=0.0):
         """Run decode on current waveform and return annotations for overlay.
+
+        t0: time (seconds) from the first sample to the origin of the time axis of the plot (the
+        trigger): the annotations are on this axis.
 
         Returns:
             List of (time_us, voltage, label, color) tuples for waveform_plot.
@@ -60,8 +63,8 @@ class DecodePanel:
         if self.channel not in waveform.raw_data:
             return []
 
-        voltage = waveform.voltage(self.channel)
-        sr = waveform.sample_rate
+        # Peak detect waveforms: decoded on the mean of the min/max pairs.
+        voltage, sr = waveform.analysis_view(self.channel)
         annotations = []
 
         if self.protocol == "UART":
@@ -69,7 +72,7 @@ class DecodePanel:
         elif self.protocol == "PWM":
             annotations = self._decode_pwm(voltage, sr, waveform)
 
-        return annotations
+        return [(t_us - t0*1e6, v, label, color) for t_us, v, label, color in annotations]
 
     def _decode_uart(self, voltage, sr, waveform):
         from scopetools.decode.uart import decode_uart
@@ -80,8 +83,9 @@ class DecodePanel:
             dpg.set_value("decode_detail", "")
             return []
 
-        text = "".join(f.char for f in frames)
-        dpg.set_value("decode_result", f"UART: {len(frames)} bytes")
+        text = "".join(f.char if f.framing_ok and f.parity_ok else "?" for f in frames)
+        errors = sum(1 for f in frames if not (f.framing_ok and f.parity_ok))
+        dpg.set_value("decode_result", f"UART: {len(frames)} bytes" + (f" ({errors} errors)" if errors else ""))
         dpg.set_value("decode_detail", f'"{text}"')
 
         # Build annotations: one per byte, placed at the byte's timestamp.
@@ -90,7 +94,7 @@ class DecodePanel:
         color = (255, 180, 50, 255)
         for f in frames[:20]:  # Max 20 annotations.
             t_us = f.timestamp * 1e6
-            label = f"0x{f.byte_value:02X} '{f.char}'"
+            label = f"0x{f.byte_value:02X} '{f.char}'" + ("" if f.framing_ok and f.parity_ok else " ERR")
             annotations.append((t_us, v_top, label, color))
 
         return annotations
@@ -104,9 +108,8 @@ class DecodePanel:
             dpg.set_value("decode_detail", "")
             return []
 
-        import numpy as np
-        avg_freq = np.mean([p.frequency for p in pulses])
-        avg_duty = np.mean([p.duty_cycle for p in pulses])
+        from scopetools.decode.pwm import pwm_summary
+        avg_freq, avg_duty = pwm_summary(pulses)
         dpg.set_value("decode_result",
                        f"PWM: {len(pulses)} cycles")
         dpg.set_value("decode_detail",
