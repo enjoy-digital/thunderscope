@@ -30,7 +30,7 @@ class SigGenPanel:
     """
     def __init__(self, scope_driver):
         self.scope = scope_driver
-        self._has_siggen = hasattr(scope_driver.bus, 'signal_gen')
+        self._has_siggen = hasattr(scope_driver, 'signal_gen')
 
     def create(self):
         """Create the signal generator panel (full-width bar above channel panels)."""
@@ -101,7 +101,7 @@ class SigGenPanel:
         """Get current signal config value."""
         if not self._has_siggen:
             return default
-        config = self.scope.bus.signal_gen.signal_configs.get(ch, {})
+        config = self.scope.signal_gen.signal_configs.get(ch, {})
         return config.get(key, default)
 
     def _get_current_float(self, ch, key, default):
@@ -123,7 +123,7 @@ class SigGenPanel:
         amp = dpg.get_value(f"siggen_amp_{ch}")
         noise = dpg.get_value(f"siggen_noise_{ch}")
 
-        self.scope.bus.signal_gen.configure_channel(ch,
+        self.scope.signal_gen.configure_channel(ch,
             type=sig_type, freq=freq, amp=amp, noise=noise)
 
     def _on_load_preset(self):
@@ -135,12 +135,12 @@ class SigGenPanel:
         if entry is None:
             return
 
-        apply_library_to_generator(name, self.scope.bus.signal_gen)
+        apply_library_to_generator(name, self.scope.signal_gen)
         dpg.set_value("siggen_preset_desc", entry.get("description", ""))
 
         # Update GUI controls to reflect new values.
         for ch in range(4):
-            config = self.scope.bus.signal_gen.signal_configs.get(ch, {})
+            config = self.scope.signal_gen.signal_configs.get(ch, {})
             dpg.set_value(f"siggen_type_{ch}", config.get("type", "sine"))
             dpg.set_value(f"siggen_freq_{ch}", float(config.get("freq", 1e3)))
             dpg.set_value(f"siggen_amp_{ch}", float(config.get("amp", 0.8)))

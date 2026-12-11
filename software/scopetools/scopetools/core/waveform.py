@@ -8,6 +8,7 @@
 
 import time
 from dataclasses import dataclass, field
+from typing import Optional
 
 import numpy as np
 
@@ -18,10 +19,11 @@ class ChannelInfo:
     """Per-channel configuration snapshot at capture time."""
     index:      int
     coupling:   str   = "dc"    # "ac" or "dc"
-    range_v:    float = 10.0    # Full-scale voltage range
-    resolution: float = 10/256  # Volts per ADC count
-    bwl:        str   = "full"  # "full" or "20mhz"
-    offset_v:   float = 0.0     # Voltage offset
+    range_v:    float = 10.0    # Full-scale voltage range (peak-to-peak)
+    resolution: float = 10/256  # Volts per code of the raw data
+    bwl:        str   = "full"  # "full" or "<n>mhz"
+    offset_v:   float = 0.0     # Voltage of code 0 (center of the range)
+    probe:      float = 1.0     # Probe attenuation (already included in resolution/offset_v)
 
 # Waveform -----------------------------------------------------------------------------------------
 
@@ -29,13 +31,29 @@ class ChannelInfo:
 class Waveform:
     """Universal waveform data container.
 
-    Holds raw ADC data (uint8) for one or more channels along with
-    channel configuration and timing information.
+    Holds the samples of one or more channels as signed codes (int8 from the ADC, int16 in
+    high-resolution mode, float after processing) with what is needed to convert them to volts:
+    volts = code * resolution + offset_v.
     """
     channels:    dict             # {ch_index: ChannelInfo}
-    raw_data:    dict             # {ch_index: np.ndarray (uint8)}
+    raw_data:    dict             # {ch_index: np.ndarray (signed codes)}
     sample_rate: float = 1e9     # Sa/s
     timestamp:   float = field(default_factory=time.time)
+    trigger_index:    Optional[int] = None  # Sample of the trigger (None: not triggered).
+    trigger_fraction: float = 0.0           # Sub-sample position of the trigger (0..1).
+    mode:        str   = "sample"           # "sample", "peak" (min/max pairs), "hires".
+
+    @classmethod
+    def from_volts(cls, volts, sample_rate=1e9, range_v=None, **kwargs):
+        """Waveform from {ch: array of volts}, quantized on 8 bits over range_v (default: fitted)."""
+        channels, raw_data = {}, {}
+        for ch, v in volts.items():
+            v = np.asarray(v, dtype=np.float64)
+            r = range_v if range_v else max(2.0*float(np.max(np.abs(v))) if len(v) else 0.0, 1e-9)*256/254
+            res = r/256
+            raw_data[ch] = np.clip(np.round(v/res), -128, 127).astype(np.int8)
+            channels[ch] = ChannelInfo(index=ch, range_v=r, resolution=res)
+        return cls(channels=channels, raw_data=raw_data, sample_rate=sample_rate, **kwargs)
 
     @property
     def n_samples(self):
@@ -51,14 +69,34 @@ class Waveform:
 
     @property
     def time_axis(self):
-        """Time array in seconds."""
+        """Time array in seconds (from the first sample)."""
         return np.arange(self.n_samples) / self.sample_rate
 
+    @property
+    def trigger_time(self):
+        """Time of the trigger from the first sample (seconds), None when not triggered."""
+        if self.trigger_index is None:
+            return None
+        return (self.trigger_index - self.trigger_fraction) / self.sample_rate
+
     def voltage(self, ch):
-        """Convert raw ADC data to voltage for a given channel."""
+        """Convert the raw data of a channel to volts."""
         info = self.channels[ch]
-        raw  = self.raw_data[ch].astype(np.float64)
-        return (raw - 128) * info.resolution + info.offset_v
+        return self.raw_data[ch].astype(np.float64) * info.resolution + info.offset_v
+
+    def clipped(self, ch):
+        """True when the channel reaches the limits of the ADC range (8-bit raw data only)."""
+        raw = self.raw_data[ch]
+        if raw.dtype != np.int8 or not len(raw):
+            return False
+        return bool(raw.min() <= -128 or raw.max() >= 127)
+
+    def replace(self, raw_data, **kwargs):
+        """Copy with other raw data (same channels/timing unless overridden)."""
+        fields = dict(channels=self.channels, sample_rate=self.sample_rate, timestamp=self.timestamp,
+            trigger_index=self.trigger_index, trigger_fraction=self.trigger_fraction, mode=self.mode)
+        fields.update(kwargs)
+        return Waveform(raw_data=raw_data, **fields)
 
     @property
     def channel_list(self):

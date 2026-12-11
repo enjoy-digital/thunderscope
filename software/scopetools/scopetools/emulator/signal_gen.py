@@ -21,8 +21,8 @@ DEFAULT_SIGNAL_CONFIGS = {
 class SignalGenerator:
     """Advanced synthetic waveform generator for emulator mode.
 
-    Produces uint8 arrays (0-255) as if coming from the real ADC.
-    Center value (128) = 0V.
+    Produces signals as fractions of a reference amplitude (generate_signal, +/-1.0), or
+    quantized as int8 ADC codes with +/-1.0 at the limits of the range (generate).
 
     Supported signal types:
         Basic:    sine, square, triangle, sawtooth, noise, dc, ramp
@@ -47,7 +47,12 @@ class SignalGenerator:
         self.signal_configs[ch].update(kwargs)
 
     def generate(self, ch, n_samples, sample_rate):
-        """Generate n_samples of synthetic ADC data.
+        """Generate n_samples of synthetic ADC data (int8, 0 = 0V, +/-1.0 = +/-127)."""
+        signal = self.generate_signal(ch, n_samples, sample_rate)
+        return np.clip(np.round(signal * 127), -128, 127).astype(np.int8)
+
+    def generate_signal(self, ch, n_samples, sample_rate):
+        """Generate n_samples of the signal of a channel (float, amplitude 1.0 = reference).
 
         If the requested sample_rate is too low to properly represent the
         signal (< 20x the signal frequency), generates at a higher internal
@@ -96,8 +101,7 @@ class SignalGenerator:
             if noise > 0:
                 signal = signal + noise * np.random.randn(n_samples)
 
-        adc_data = np.clip(signal * 127 + 128, 0, 255).astype(np.uint8)
-        return adc_data
+        return signal
 
     @staticmethod
     def _generate_signal(sig_type, t, freq, amp, offset, config=None):

@@ -33,7 +33,7 @@ def load_numpy(path):
         m = re.match(r"ch(\d+)_raw", key)
         if m:
             ch = int(m.group(1))
-            raw_data[ch] = data[key].astype(np.uint8)
+            raw_data[ch] = data[key]
 
             # Try to parse channel info from metadata string.
             info = _parse_channel_info(channel_info_str, ch)
@@ -47,15 +47,16 @@ def load_numpy(path):
                 ch = int(m.group(1))
                 voltage = data[key]
                 info = _parse_channel_info(channel_info_str, ch)
-                # Reverse: raw = (voltage - offset) / resolution + 128.
-                raw = np.clip((voltage - info.offset_v) / info.resolution + 128, 0, 255)
-                raw_data[ch] = raw.astype(np.uint8)
+                # Reverse: raw = (voltage - offset) / resolution.
+                raw_data[ch] = np.clip(np.round((voltage - info.offset_v) / info.resolution), -128, 127).astype(np.int8)
                 ch_infos[ch] = info
 
     return Waveform(
         channels=ch_infos,
         raw_data=raw_data,
         sample_rate=sample_rate,
+        trigger_index=int(data["trigger_index"]) if "trigger_index" in data.files else None,
+        trigger_fraction=float(data["trigger_fraction"]) if "trigger_fraction" in data.files else 0.0,
     )
 
 
@@ -84,6 +85,8 @@ def _parse_channel_info(info_str, ch):
                         defaults.resolution = float(v)
                     elif k == "bwl":
                         defaults.bwl = v
+                    elif k == "offset":
+                        defaults.offset_v = float(v)
                 except ValueError:
                     pass
         break

@@ -11,7 +11,7 @@ from scopetools.core.waveform import Waveform, ChannelInfo
 def _make_waveform(freq=1e3, amp=0.8, n=10000, sr=100e3, noise=0.0):
     t = np.arange(n) / sr
     sig = amp * np.sin(2 * np.pi * freq * t) + noise * np.random.randn(n)
-    raw = np.clip(sig * 127 + 128, 0, 255).astype(np.uint8)
+    raw = np.clip(np.round(sig * 127), -128, 127).astype(np.int8)
     return Waveform(
         channels={0: ChannelInfo(index=0, resolution=1.0/127)},
         raw_data={0: raw}, sample_rate=sr)
@@ -107,7 +107,7 @@ class TestAcquisition:
         proc.mode = "average"
         proc.process(_make_waveform())
         proc.reset()
-        assert len(proc._avg_accum) == 0
+        assert len(proc._avg) == 0
 
 
 # --- Filters ---

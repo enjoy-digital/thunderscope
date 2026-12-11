@@ -21,8 +21,8 @@ def sample_waveform():
     """Two-channel waveform for testing."""
     n = 1000
     sr = 1e6
-    raw0 = np.clip(0.8 * np.sin(2*np.pi*1e3*np.arange(n)/sr) * 127 + 128, 0, 255).astype(np.uint8)
-    raw1 = np.clip(0.5 * np.sign(np.sin(2*np.pi*1e3*np.arange(n)/sr)) * 127 + 128, 0, 255).astype(np.uint8)
+    raw0 = np.clip(np.round(0.8 * np.sin(2*np.pi*1e3*np.arange(n)/sr) * 127), -128, 127).astype(np.int8)
+    raw1 = np.clip(np.round(0.5 * np.sign(np.sin(2*np.pi*1e3*np.arange(n)/sr)) * 127), -128, 127).astype(np.int8)
     return Waveform(
         channels={0: ChannelInfo(index=0, range_v=4.0, resolution=4.0/256),
                   1: ChannelInfo(index=1, range_v=2.0, resolution=2.0/256)},
@@ -73,7 +73,8 @@ class TestVCDExport:
         with open(path) as f:
             content = f.read()
         assert "$timescale" in content
-        assert "CH0" in content
+        assert "CH1" in content
+        assert "$var real" in content
 
 
 class TestSigrokExport:

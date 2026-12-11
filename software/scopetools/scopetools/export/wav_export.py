@@ -17,7 +17,7 @@ def export_wav(waveform, path):
     """Export waveform data to WAV audio format.
 
     Each scope channel maps to a WAV audio channel.
-    Raw ADC uint8 data is converted to 16-bit PCM.
+    The data is converted to 16-bit PCM (channel range = PCM full-scale).
     The sample rate is preserved (may be very high for scope data;
     use downsampling to bring it into audio range if needed).
 
@@ -33,11 +33,12 @@ def export_wav(waveform, path):
         wf.setsampwidth(2)  # 16-bit PCM.
         wf.setframerate(sample_rate)
 
-        # Interleave channels and convert uint8 ADC -> int16 PCM.
+        # Interleave channels; full-scale of the channel range -> full-scale of the 16-bit PCM.
         frames = np.zeros((n_samples, n_channels), dtype=np.int16)
         for i, ch in enumerate(channels):
-            raw = waveform.raw_data[ch].astype(np.int16)
-            frames[:, i] = (raw - 128) * 256  # Scale uint8 center-128 to int16.
+            info = waveform.channels[ch]
+            norm = (waveform.voltage(ch) - info.offset_v) / (info.range_v / 2)
+            frames[:len(norm), i] = np.clip(np.round(norm * 32767), -32768, 32767)
 
         wf.writeframes(frames.tobytes())
 

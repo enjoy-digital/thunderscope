@@ -16,7 +16,7 @@ def _make_waveform(freq=1e3, amp=0.8, n=10000, sr=1e6, channels=None):
     for ch in channels:
         t = np.arange(n) / sr
         sig = amp * np.sin(2 * np.pi * freq * t)
-        raw = np.clip(sig * 127 + 128, 0, 255).astype(np.uint8)
+        raw = np.clip(np.round(sig * 127), -128, 127).astype(np.int8)
         raw_data[ch] = raw
         ch_infos[ch] = ChannelInfo(index=ch, resolution=1.0/127)
     return Waveform(channels=ch_infos, raw_data=raw_data, sample_rate=sr)

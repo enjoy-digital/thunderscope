@@ -161,8 +161,8 @@ class Showcase:
 
     def _reset_signal_generator(self):
         """Reset signal generator to deterministic state for reproducibility."""
-        if hasattr(self.app.scope.bus, 'signal_gen'):
-            sg = self.app.scope.bus.signal_gen
+        if hasattr(self.app.scope, 'signal_gen'):
+            sg = self.app.scope.signal_gen
             # Reset time offset so waveforms start from t=0.
             sg._time_offset = {ch: 0.0 for ch in range(4)}
             # Reset numpy random state for reproducible noise.
@@ -179,8 +179,8 @@ class Showcase:
         self._reset_signal_generator()
 
         # Load signal preset.
-        if hasattr(self.app.scope.bus, 'signal_gen') and preset:
-            apply_library_to_generator(preset, self.app.scope.bus.signal_gen)
+        if hasattr(self.app.scope, 'signal_gen') and preset:
+            apply_library_to_generator(preset, self.app.scope.signal_gen)
 
         # Setup channels.
         setup_fn = getattr(self, f"_{setup}", None)

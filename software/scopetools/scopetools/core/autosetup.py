@@ -1,28 +1,15 @@
-"""Auto-setup algorithm — picks sensible V/div, timebase, coupling and
-trigger by probing the active channels at multiple time-scales.
+"""Auto-setup: picks V/div, timebase and trigger by probing the channels.
 
-Pure-Python, no GUI imports. Both the CLI (``scope autosetup``) and the
-GUI ("Auto" button / A key) call ``ScopeDriver.autosetup(...)`` which
-returns an :class:`AutosetupResult` the caller can apply to its own
-state.
+No GUI imports: the CLI (``scope autosetup``) and the GUI ("Auto" button / A key) call
+``ScopeDevice.autosetup(...)``, which returns an :class:`AutosetupResult`.
 
-Algorithm (v2):
-  1. Iteratively pick a V/div range on each channel:
-     * start at 10 V (safe), capture at full rate
-     * if clipping (many samples at ±full-scale) → step up range
-     * if under-range (pp < ~10 % of FS) → step down range
-     * apply the new range and recapture for the next decision
-  2. Run two probe captures per pass: one at full sample rate
-     (catches high-frequency signals up to ~Nyquist) and one heavily
-     downsampled (catches slow signals / DC drift that a short fast
-     capture would miss). Pick whichever probe gives a stronger
-     low-frequency-excluding FFT peak.
-  3. If the captured signal has a large DC offset relative to its AC
-     content, switch to AC coupling; otherwise stay DC.
-  4. Pick timebase to fit ~3 periods of the dominant tone into the
-     10-division window.
-  5. Trigger: edge mode, source = channel with strongest fundamental,
-     level = mean of its AC-coupled signal.
+Algorithm, for each channel (DC coupling, no offset):
+  1. Largest range, capture at the full rate; then the V/div step where the signal (around 0V)
+     fills ~70% of the 8 divisions; checked with a second capture (one step up when it clips).
+  2. Dominant frequency from two captures: full rate (high frequencies) and decimated (low
+     frequencies); the strongest spectral line wins.
+Then: timebase with ~3 periods of the strongest channel on the screen, edge trigger on this
+channel at the middle of its signal.
 """
 
 from dataclasses import dataclass, field
@@ -34,20 +21,10 @@ from scopetools.core.scope_tables import (
     VDIV_STEPS, TIME_DIV_STEPS, AFE_DIVS_PER_SCREEN,
 )
 
-
-# Starting V/div index: 5 V/div (safe upper half of the ladder).
-_DEFAULT_VDIV_INDEX = 9
-# How far above min/max we consider clipped.
-_CLIP_MARGIN = 3       # ADC codes
-_CLIP_RATIO_LIMIT = 0.02   # > 2 % of samples at the rails = clipping
-# Below this fraction of full-scale we consider the signal too small.
-_UNDERRANGE_FRACTION = 0.10
-# Max iterations of the range-search loop — 4 is enough to walk across
-# the 1-2-5 ladder from either end.
-_RANGE_MAX_ITERS = 4
-# Ratio at which we switch to AC coupling (DC component vs AC Vpp).
-_AC_SWITCH_RATIO = 0.5
-
+# Part of the screen (8 divisions) the signal should fill.
+_FILL = 0.7
+# Below this amplitude (part of the largest range) the channel is considered without signal.
+_NO_SIGNAL_CODES = 3
 
 @dataclass
 class AutosetupResult:
@@ -113,101 +90,60 @@ def _dominant_freq(probe, ch, ignore_below_hz=1e4):
     vals = mag_db[mask]
     fvals = freqs[mask]
     i = int(np.argmax(vals))
-    return float(fvals[i]), float(vals[i])
+    f = float(fvals[i])
+    if 0 < i < len(vals) - 1:
+        # Parabolic interpolation of the peak (dB): a fraction of the bin width.
+        a, b, c = vals[i - 1], vals[i], vals[i + 1]
+        d = a - 2*b + c
+        if d != 0:
+            f += 0.5*(a - c)/d*(fvals[1] - fvals[0])
+    return f, float(vals[i])
 
 
-def _raw_stats(probe, ch):
-    """Return (pp_fraction, dc_fraction, clipped_fraction)."""
-    raw = probe.raw_data[ch].astype(np.float64)
-    pp = float(np.max(raw) - np.min(raw)) / 256.0
-    dc = abs(float(np.mean(raw)) - 128.0) / 128.0
-    rails = ((raw <= _CLIP_MARGIN) | (raw >= 255 - _CLIP_MARGIN)).sum()
-    return pp, dc, rails / len(raw)
-
-
-def _choose_range_for_channel(scope, ch, coupling="dc"):
-    """Walk the V/div ladder a few steps until the signal is neither
-    clipped nor tiny. Returns the settled vdiv_index.
-
-    Each iteration re-centers the offset DAC because the AFE gain stages
-    change when we change range — a stale offset from a previous call
-    can otherwise park the ADC baseline at the rails and fake a clipped
-    reading.
-    """
-    vdiv_idx = _DEFAULT_VDIV_INDEX
-    for _ in range(_RANGE_MAX_ITERS):
-        range_v = VDIV_STEPS[vdiv_idx][1] * AFE_DIVS_PER_SCREEN
-        scope.configure_channel(ch, range_v=range_v, coupling=coupling, center=True)
-        probe = scope.capture([ch], n_samples=2_000, downsampling=1)
-        pp, _dc, clip = _raw_stats(probe, ch)
-        if clip > _CLIP_RATIO_LIMIT and vdiv_idx < len(VDIV_STEPS) - 1:
-            vdiv_idx += 1
-            continue
-        if pp < _UNDERRANGE_FRACTION and vdiv_idx > 0:
-            vdiv_idx -= 1
-            continue
-        break
-    return vdiv_idx
-
+def _probe(scope, ch):
+    """Two captures of a channel: full rate, and decimated (slow signals); returns (fast, slow,
+    min, max) with the extremes of both in volts."""
+    fast = scope.capture([ch], n_samples=50_000)
+    slow = scope.capture([ch], n_samples=10_000, samplerate=fast.sample_rate/1000, mode="peak")
+    vf, vs = fast.voltage(ch), slow.voltage(ch)
+    return fast, slow, float(min(vf.min(), vs.min())), float(max(vf.max(), vs.max()))
 
 def _discover_channel(scope, ch):
-    """Single-pass probe of one channel: config AC @ 2 V / centered,
-    run fast + slow captures, return (vdiv_index, freq_hz, peak_db,
-    trigger_level_v).
-    """
-    # Start at 2 V range with AC coupling — safe for almost any bench
-    # signal (kills DC so a dead offset DAC can't saturate the input),
-    # and sensitive enough to avoid under-range on a 0.5-5 Vpp signal.
-    # Full BW lets HF tones through for the fast probe.
-    scope.configure_channel(ch, range_v=2.0, coupling="ac", bwl="full", center=True)
+    """Probes one channel: returns (vdiv_index, freq_hz, peak_db, trigger_level_v)."""
+    largest = max(scope.ranges())
+    scope.configure_channel(ch, range_v=largest, coupling="dc", bwl="full")
+    fast, slow, vmin, vmax = _probe(scope, ch)
+    if (vmax - vmin) < _NO_SIGNAL_CODES*fast.channels[ch].resolution:
+        # No signal seen at the largest range: look closer before giving up.
+        scope.configure_channel(ch, range_v=largest/20, coupling="dc", bwl="full")
+        fast, slow, vmin, vmax = _probe(scope, ch)
+    # Range around 0V showing the whole signal on _FILL of the screen.
+    needed   = 2.0*max(abs(vmin), abs(vmax))/_FILL
+    vdiv_idx = _vdiv_index_for(max(needed, 8*VDIV_STEPS[0][1]))
+    for _ in range(3):
+        range_v = VDIV_STEPS[vdiv_idx][1]*AFE_DIVS_PER_SCREEN
+        scope.configure_channel(ch, range_v=range_v, coupling="dc", bwl="full")
+        fast, slow, vmin, vmax = _probe(scope, ch)
+        if not (fast.clipped(ch) or slow.clipped(ch)) or vdiv_idx == len(VDIV_STEPS) - 1:
+            break
+        vdiv_idx += 1
 
-    fast = scope.capture([ch], n_samples=50_000, downsampling=1)
-    slow = scope.capture([ch], n_samples=10_000, downsampling=1000)
-
-    # Pick V/div from the fast capture's amplitude — that's the only one
-    # at the real signal bandwidth, so its pp is the true signal pp.
-    # pp_fast is the observed peak-to-peak as a fraction of the ADC's
-    # full-scale (0-1), *at the range we probed with (2 V)*. So the real
-    # signal Vpp is pp_fast * 2.0 volts. We want that to fill ~0.7 of
-    # the screen (7 divs), so V/div = signal_Vpp / (0.7 * 8).
-    pp_fast, _dc, clip = _raw_stats(fast, ch)
-    signal_vpp = pp_fast * 2.0  # we probed at range_v=2.0
-    if signal_vpp < 0.01:
-        # No signal detected — stay at 1 V/div default.
-        target_vdiv = 1.0
-    else:
-        target_vdiv = signal_vpp / (0.7 * AFE_DIVS_PER_SCREEN)
-    if clip > _CLIP_RATIO_LIMIT:
-        # Very hot signal — bump up one decade of V/div.
-        target_vdiv *= 4
-    vdiv_idx = _vdiv_index_for(target_vdiv * AFE_DIVS_PER_SCREEN)
-
-    # Two-scale peak discovery: fast probe for HF, slow for LF.
-    f_fast, m_fast = _dominant_freq(fast, ch, ignore_below_hz=1e5)
-    f_slow, m_slow = _dominant_freq(slow, ch, ignore_below_hz=10.0)
-    # 6 dB bias toward fast probe: a real HF tone will come through
-    # cleanly there, while the slow probe only sees LF aliases of it.
-    if m_fast >= m_slow - 6.0:
-        freq_hz, mag_db = f_fast, m_fast
-    else:
-        freq_hz, mag_db = f_slow, m_slow
-
-    # Trigger level: midpoint of the fast capture.
-    raw = fast.raw_data.get(ch)
-    if raw is not None and len(raw):
-        v = fast.voltage(ch)
-        trig_level_v = float((np.min(v) + np.max(v)) / 2.0)
-    else:
-        trig_level_v = 0.0
-
-    return vdiv_idx, freq_hz, mag_db, trig_level_v
+    # Frequency: the decimated capture (sample mode, for a clean spectrum) only sees aliases of a
+    # fast signal: 6 dB bias toward the fast one.
+    slow = scope.capture([ch], n_samples=10_000, samplerate=fast.sample_rate/1000)
+    f_fast, m_fast = _dominant_freq(fast, ch, ignore_below_hz=2.5*fast.sample_rate/fast.n_samples)
+    f_slow, m_slow = _dominant_freq(slow, ch, ignore_below_hz=2.5*slow.sample_rate/slow.n_samples)
+    freq_hz, mag_db = (f_fast, m_fast) if m_fast >= m_slow - 6.0 else (f_slow, m_slow)
+    if (vmax - vmin) < 4*fast.channels[ch].resolution:
+        freq_hz, mag_db = 0.0, float("-inf") # Noise only.
+    return vdiv_idx, freq_hz, mag_db, (vmin + vmax)/2.0
 
 
 def run_autosetup(scope, channels: Optional[List[int]] = None) -> AutosetupResult:
     """Probe + configure the scope for the given channels.
 
     Args:
-        scope: a ``ScopeDriver`` (real or emulated).
+        scope: a ``ScopeDevice``.
         channels: list of channel indices to include (default: ``[0]``).
 
     Returns:
@@ -224,34 +160,19 @@ def run_autosetup(scope, channels: Optional[List[int]] = None) -> AutosetupResul
 
     for ch in channels:
         vdiv_idx, freq_hz, mag_db, trig_level_v = _discover_channel(scope, ch)
-
         result.vdiv_index[ch] = vdiv_idx
-        result.vdiv_v[ch] = VDIV_STEPS[vdiv_idx][1]
-        # AC coupling is what we probed with and it's the right default
-        # for anything that isn't explicitly a DC rail measurement. The
-        # manual coupling combo and the Advanced RF panel let the user
-        # override.
-        result.coupling[ch] = "ac"
-        result.bwl[ch] = "full"
-
-        # Apply the chosen range so the next capture sees the right gain.
-        scope.configure_channel(
-            ch,
-            range_v=VDIV_STEPS[vdiv_idx][1] * AFE_DIVS_PER_SCREEN,
-            coupling="ac",
-            bwl="full",
-            center=True,
-        )
-
+        result.vdiv_v[ch]     = VDIV_STEPS[vdiv_idx][1]
+        result.coupling[ch]   = "dc"
+        result.bwl[ch]        = "full"
         if mag_db > best_peak_db:
-            best_peak_db = mag_db
-            best_freq_hz = freq_hz
-            best_trig_ch = ch
+            best_peak_db      = mag_db
+            best_freq_hz      = freq_hz
+            best_trig_ch      = ch
             best_trig_level_v = trig_level_v
 
     result.dominant_freq_hz = best_freq_hz
-    result.trigger_source = best_trig_ch
-    result.trigger_level_v = best_trig_level_v
-    result.timebase_index = _pick_timebase_index(best_freq_hz)
-    result.timebase_s = TIME_DIV_STEPS[result.timebase_index][1]
+    result.trigger_source   = best_trig_ch
+    result.trigger_level_v  = best_trig_level_v
+    result.timebase_index   = _pick_timebase_index(best_freq_hz)
+    result.timebase_s       = TIME_DIV_STEPS[result.timebase_index][1]
     return result

@@ -90,7 +90,7 @@ class ScopeApp:
         self._fps_time = time.time()
         self._fps_count = 0
         self._fps = 0.0
-        self._is_demo = hasattr(scope_driver.bus, 'signal_gen')
+        self._is_demo = hasattr(scope_driver, 'signal_gen')
         self._screenshot_counter = 0
         self._undo = UndoManager()
         # Autosetup on real hardware takes several seconds (multiple

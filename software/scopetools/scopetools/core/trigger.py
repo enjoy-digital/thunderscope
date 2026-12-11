@@ -68,17 +68,8 @@ class SoftwareTrigger:
             return waveform  # Already aligned.
 
         # Slice waveform from trigger point.
-        from scopetools.core.waveform import Waveform
-        new_raw = {}
-        for ch, data in waveform.raw_data.items():
-            new_raw[ch] = data[idx:]
-
-        return Waveform(
-            channels=waveform.channels,
-            raw_data=new_raw,
-            sample_rate=waveform.sample_rate,
-            timestamp=waveform.timestamp,
-        )
+        return waveform.replace({ch: data[idx:] for ch, data in waveform.raw_data.items()},
+            trigger_index=0)
 
     def _find_edge(self, voltage):
         """Find edge trigger point."""

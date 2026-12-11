@@ -1,71 +1,17 @@
 #!/usr/bin/env python3
 
-# Tests for scopetools.emulator (MockBus + SignalGenerator)
+# Tests for scopetools.emulator (SignalGenerator)
 
 import numpy as np
 import pytest
-from scopetools.emulator.mock_bus import MockBus, MockRegister, MockRegs
 from scopetools.emulator.signal_gen import SignalGenerator
-
-
-class TestMockRegister:
-    def test_write_read(self):
-        reg = MockRegister("test")
-        reg.write(42)
-        assert reg.read() == 42
-
-    def test_default_zero(self):
-        reg = MockRegister("test")
-        assert reg.read() == 0
-
-    def test_read_handler(self):
-        handler = lambda name, val: val + 10
-        reg = MockRegister("test", read_handler=handler)
-        reg.write(5)
-        assert reg.read() == 15
-
-
-class TestMockRegs:
-    def test_dynamic_creation(self):
-        regs = MockRegs()
-        regs.some_register.write(123)
-        assert regs.some_register.read() == 123
-
-    def test_different_registers(self):
-        regs = MockRegs()
-        regs.reg_a.write(1)
-        regs.reg_b.write(2)
-        assert regs.reg_a.read() == 1
-        assert regs.reg_b.read() == 2
-
-
-class TestMockBus:
-    def test_open_close(self):
-        bus = MockBus()
-        bus.open()
-        bus.close()  # Should not raise.
-
-    def test_spi_status_always_done(self):
-        bus = MockBus()
-        assert bus.regs.spi_status.read() == 1
-
-    def test_dma_done(self):
-        bus = MockBus()
-        assert bus.regs.adc0_dma_done.read() == 1
-
-    def test_generate(self):
-        bus = MockBus()
-        data = bus.generate(0, 1000, 1e6)
-        assert isinstance(data, np.ndarray)
-        assert data.dtype == np.uint8
-        assert len(data) == 1000
 
 
 class TestSignalGenerator:
     def test_sine(self):
         sg = SignalGenerator()
         data = sg.generate(0, 10000, 100e3)
-        assert data.dtype == np.uint8
+        assert data.dtype == np.int8
         assert len(data) == 10000
         pp = int(data.max()) - int(data.min())
         assert pp > 100  # Should have visible amplitude.
@@ -105,4 +51,4 @@ class TestSignalGenerator:
         sg = SignalGenerator({0: {"type": "dc", "freq": 0, "amp": 0, "offset": 0.5, "noise": 0}})
         data = sg.generate(0, 100, 1e6)
         mean = np.mean(data.astype(float))
-        assert abs(mean - (128 + 0.5 * 127)) < 5
+        assert abs(mean - (0.5 * 127)) < 5

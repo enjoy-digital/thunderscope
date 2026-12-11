@@ -13,23 +13,19 @@ import argparse
 
 def add_common_args(parser):
     """Add common arguments shared across subcommands."""
-    parser.add_argument("--demo",  action="store_true", help="Use emulated scope (no hardware needed).")
-    parser.add_argument("--ip",    default="192.168.1.50", help="Scope IP address (default: 192.168.1.50).")
-    parser.add_argument("--port",  default=1234, type=int,  help="LiteX server port (default: 1234).")
+    parser.add_argument("--device", "-d", default=None,
+        help="Device: demo (emulator), sim (simulated board), pcie:/dev/litepcie0, remote:host[:port[:data port]] "
+             "(default: $THUNDERSCOPE_DEVICE, else the board).")
+    parser.add_argument("--demo",  action="store_true", help="Same as --device demo.")
 
 def get_scope(args):
-    """Create and initialize a ScopeDriver from CLI args."""
-    from scopetools.core.scope_driver import ScopeDriver, create_bus
-    mode = "demo" if args.demo else "hardware"
-    kwargs = {"ip": args.ip, "port": args.port}
-    # Pass signal configs for demo mode.
-    if mode == "demo" and hasattr(args, "_signal_configs"):
-        kwargs["signal_configs"] = args._signal_configs
-    bus = create_bus(mode, **kwargs)
-    bus.open()
-    scope = ScopeDriver(bus)
-    scope.init()
-    return scope, bus
+    """Open the device selected by the CLI args; returns (scope, scope) (the second one to close)."""
+    from scopetools.core.device import open_device
+    if getattr(args, "demo", False):
+        scope = open_device("demo", signal_configs=getattr(args, "_signal_configs", None))
+    else:
+        scope = open_device(getattr(args, "device", None))
+    return scope, scope
 
 def parse_channels(s):
     """Parse channel string like '0', '0,1', '01', '0123'."""
@@ -65,11 +61,22 @@ def cmd_capture(args):
         range_v=args.range,
         coupling=args.coupling,
         bwl=args.bwl,
-        center=args.center,
+        offset_v=getattr(args, "offset", 0.0),
     )
 
-    print(f"Capturing {args.samples} samples on CH{channels} (downsampling={args.downsampling})...")
-    waveform = scope.capture(channels, args.samples, args.downsampling)
+    trigger = None
+    if getattr(args, "trigger", None):
+        from scopetools.core.device import TriggerConfig
+        trigger = TriggerConfig(source=args.trigger_channel if args.trigger_channel is not None else channels[0],
+            type=args.trigger, level=args.level, mode="normal", position=args.pre)
+    samplerate = getattr(args, "samplerate", None) or 1e9/max(args.downsampling, 1)
+    print(f"Capturing {args.samples} samples on CH{channels}...")
+    waveform = scope.capture(channels, args.samples, samplerate=samplerate, mode=getattr(args, "mode", "sample"),
+        trigger=trigger, timeout=getattr(args, "timeout", 2.0))
+    if waveform is None:
+        print("No trigger.")
+        bus.close()
+        sys.exit(1)
     print(f"Captured: {waveform}")
 
     # Math channel.
@@ -108,7 +115,7 @@ def _plot_waveform(waveform, channels, math_data=None, math_label=None):
     import matplotlib.pyplot as plt
     time_us = waveform.time_axis * 1e6
     for ch in channels:
-        plt.plot(time_us, waveform.voltage(ch), label=f"CH{ch}")
+        plt.plot(time_us, waveform.voltage(ch), label=f"CH{ch + 1}")
     if math_data is not None:
         plt.plot(time_us[:len(math_data)], math_data, label=f"Math({math_label})", color="white",
                  linestyle="--")
@@ -116,7 +123,7 @@ def _plot_waveform(waveform, channels, math_data=None, math_label=None):
     plt.ylabel("Voltage (V)")
     plt.legend()
     plt.grid(True)
-    plt.title("360nosc0pe Capture")
+    plt.title("Capture")
     plt.show()
 
 def _plot_fft(waveform, channels):
@@ -125,12 +132,12 @@ def _plot_fft(waveform, channels):
     for ch in channels:
         freqs, mag_db = waveform.fft(ch)
         freq_scale, freq_unit = _freq_scale(freqs[-1])
-        plt.plot(freqs * freq_scale, mag_db, label=f"CH{ch}")
+        plt.plot(freqs * freq_scale, mag_db, label=f"CH{ch + 1}")
     plt.xlabel(f"Frequency ({freq_unit})")
     plt.ylabel("Magnitude (dB)")
     plt.legend()
     plt.grid(True)
-    plt.title("360nosc0pe FFT")
+    plt.title("FFT")
     plt.show()
 
 def _freq_scale(max_freq):
@@ -150,7 +157,6 @@ def cmd_demo(args):
     args.demo = True
     args.coupling = "dc"
     args.bwl = "full"
-    args.center = False
     if not hasattr(args, "output") or args.output is None:
         args.output = None
     if not hasattr(args, "math"):
@@ -218,11 +224,8 @@ def _load_or_capture(args, channels=None):
     else:
         scope, bus = get_scope(args)
         chs = channels or [args.channel]
-        # Always center the offset DAC on live decode captures — a stale
-        # offset from a previous session is the most common cause of a
-        # capture coming back clipped.
         for ch in chs:
-            scope.configure_channel(ch, range_v=args.range, center=True)
+            scope.configure_channel(ch, range_v=args.range)
         waveform = scope.capture(chs, args.samples, args.downsampling)
         bus.close()
         return waveform, None
@@ -297,50 +300,15 @@ def _decode_can(args):
 def cmd_gui(args):
     """Launch the DearPyGui oscilloscope GUI."""
     from scopetools.gui.app import ScopeApp
-    from scopetools.core.scope_driver import ScopeDriver, create_bus
 
-    mode = "demo" if args.demo else "hardware"
-    bus = create_bus(mode, ip=args.ip, port=args.port)
-    bus.open()
-    scope = ScopeDriver(bus)
-    scope.init()
-
+    scope, _ = get_scope(args)
     showcase = getattr(args, 'showcase', False)
     dump = getattr(args, 'dump', False)
     app = ScopeApp(scope, showcase=showcase, showcase_dump=dump)
-    app.run()
-
-    bus.close()
-
-# -- scpi ------------------------------------------------------------------------------------------
-
-def cmd_scpi(args):
-    """Start SCPI server for GLScopeClient compatibility."""
-    import time
-    from scopetools.scpi.server import ScopeSCPIServer
-    from scopetools.core.scope_driver import ScopeDriver, create_bus
-
-    mode = "demo" if args.demo else "hardware"
-    bus = create_bus(mode, ip=args.ip, port=args.port)
-    bus.open()
-    scope = ScopeDriver(bus)
-    scope.init()
-
-    server = ScopeSCPIServer(scope,
-        bind_ip=args.bind_ip,
-        control_port=args.control_port,
-        waveform_port=args.waveform_port,
-    )
-    server.open()
-    server.start()
-    print("SCPI server running. Press Ctrl+C to stop.")
     try:
-        while True:
-            time.sleep(1)
-    except KeyboardInterrupt:
-        pass
-    server.close()
-    bus.close()
+        app.run()
+    finally:
+        scope.close()
 
 # -- autosetup -------------------------------------------------------------------------------------
 
@@ -362,16 +330,23 @@ def cmd_autosetup(args):
 # -- info ------------------------------------------------------------------------------------------
 
 def cmd_info(args):
-    """Show scope connection info and status."""
+    """Show the device and what is seen on each channel."""
     scope, bus = get_scope(args)
-    for ch in range(4):
-        try:
-            stats = scope.get_statistics(ch)
-            print(f"CH{ch}: min={stats['min']}, max={stats['max']}, "
-                  f"dynamic={stats['dynamic']}, "
-                  f"rate={stats['sample_rate']/1e6:.1f} MSa/s")
-        except Exception as e:
-            print(f"CH{ch}: not available ({e})")
+    for k, v in scope.info().items():
+        print(f"{k:<20}: {v:.4g}" if isinstance(v, float) else f"{k:<20}: {v}")
+    for ch in range(scope.n_channels):
+        w = scope.capture([ch], 10000)
+        v = w.voltage(ch)
+        print(f"CH{ch + 1}: {v.min():+.4f} to {v.max():+.4f} V at {w.sample_rate/1e6:g} MSa/s"
+              f"{' (clipping)' if w.clipped(ch) else ''}")
+    bus.close()
+
+def cmd_calibrate(args):
+    """Offset self-calibration (inputs open or grounded)."""
+    scope, bus = get_scope(args)
+    print("Calibrating (a few minutes on the board)...")
+    scope.calibrate()
+    print("Done.")
     bus.close()
 
 # -- Main ------------------------------------------------------------------------------------------
@@ -379,7 +354,7 @@ def cmd_info(args):
 def main():
     parser = argparse.ArgumentParser(
         prog="scope",
-        description="360nosc0pe - Open-Source FPGA Oscilloscope Tool",
+        description="Oscilloscope tools for Thunderscope (LiteX gateware / libthunderscope).",
     )
     subparsers = parser.add_subparsers(dest="command", help="Available commands")
 
@@ -391,13 +366,16 @@ def main():
     p_capture.add_argument("--downsampling", default=1,       type=int,   help="Downsampling ratio (default: 1).")
     p_capture.add_argument("--range",        default=10.0,    type=float, help="Voltage range in V (default: 10.0).")
     p_capture.add_argument("--coupling",     default="dc",    help="Coupling: dc or ac (default: dc).")
-    p_capture.add_argument("--bwl",          default="full",  help="Bandwidth: full or 20mhz (default: full).")
-    p_capture.add_argument("--center",       action=argparse.BooleanOptionalAction, default=True,
-        help="Auto-center with offset DAC before capture (default: True). Pass "
-             "--no-center to leave the offset DAC at its current value — only "
-             "useful when measuring a DC rail whose absolute value you care "
-             "about, since otherwise a stale offset from a previous capture "
-             "can park the ADC at the rails.")
+    p_capture.add_argument("--bwl",          default="full",  help="Bandwidth limit: full or <n>mhz (default: full).")
+    p_capture.add_argument("--offset",       default=0.0,     type=float, help="Voltage at the center of the range (default: 0).")
+    p_capture.add_argument("--samplerate",   default=None,    type=float, help="Sample rate (default: 1e9/downsampling).")
+    p_capture.add_argument("--mode",         default="sample", choices=["sample", "peak", "hires"], help="Decimation mode.")
+    p_capture.add_argument("--trigger",      default=None,    choices=["rising", "falling", "both", "enter", "exit"],
+        help="Trigger type (default: no trigger).")
+    p_capture.add_argument("--trigger-channel", default=None, type=int,   help="Trigger channel (default: first channel).")
+    p_capture.add_argument("--level",        default=0.0,     type=float, help="Trigger level in V (default: 0).")
+    p_capture.add_argument("--pre",          default=0.5,     type=float, help="Part of the capture before the trigger (default: 0.5).")
+    p_capture.add_argument("--timeout",      default=2.0,     type=float, help="Trigger timeout in s (default: 2).")
     p_capture.add_argument("--output", "-o", default=None,    help="Export file (format from extension: .csv, .vcd, .sr, .npz, .wav).")
     p_capture.add_argument("--plot",         action="store_true", help="Plot captured data with matplotlib.")
     p_capture.add_argument("--fft",          action="store_true", help="Plot FFT spectrum with matplotlib.")
@@ -422,7 +400,7 @@ def main():
             help=f"CH{ch} signal frequency in Hz.")
         p_demo.add_argument(f"--ch{ch}-amp",    default=None, type=float,
             help=f"CH{ch} signal amplitude (0.0-1.0).")
-    p_demo.set_defaults(func=cmd_demo, ip="127.0.0.1", port=1234)
+    p_demo.set_defaults(func=cmd_demo)
 
     # load.
     p_load = subparsers.add_parser("load", help="Load and view a saved waveform")
@@ -473,14 +451,6 @@ def main():
                         help="With --showcase: save screenshot + data at each step to showcase_dump/.")
     p_gui.set_defaults(func=cmd_gui)
 
-    # scpi.
-    p_scpi = subparsers.add_parser("scpi", help="Start SCPI server for GLScopeClient")
-    add_common_args(p_scpi)
-    p_scpi.add_argument("--bind-ip",       default="localhost", help="SCPI bind address.")
-    p_scpi.add_argument("--control-port",  default=5025,  type=int, help="Control port.")
-    p_scpi.add_argument("--waveform-port", default=50101, type=int, help="Waveform port.")
-    p_scpi.set_defaults(func=cmd_scpi)
-
     # autosetup.
     p_auto = subparsers.add_parser("autosetup", help="Auto-configure V/div, timebase, trigger")
     add_common_args(p_auto)
@@ -492,6 +462,11 @@ def main():
     p_info = subparsers.add_parser("info", help="Show scope status")
     add_common_args(p_info)
     p_info.set_defaults(func=cmd_info)
+
+    # calibrate.
+    p_cal = subparsers.add_parser("calibrate", help="Offset self-calibration (inputs open or grounded)")
+    add_common_args(p_cal)
+    p_cal.set_defaults(func=cmd_calibrate)
 
     args = parser.parse_args()
     if args.command is None:

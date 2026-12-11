@@ -16,7 +16,7 @@ def export_numpy(waveform, path):
     The archive contains:
         time:          Time axis array (seconds).
         ch<N>:         Voltage data for each channel.
-        ch<N>_raw:     Raw uint8 ADC data for each channel.
+        ch<N>_raw:     Raw data (signed codes) of each channel.
         sample_rate:   Sample rate (scalar).
         channel_info:  Structured metadata string.
     """
@@ -32,9 +32,12 @@ def export_numpy(waveform, path):
         data[f"ch{ch}_raw"] = waveform.raw_data[ch]
         info_lines.append(
             f"ch{ch}: range={ci.range_v}V coupling={ci.coupling} "
-            f"resolution={ci.resolution} bwl={ci.bwl}"
+            f"resolution={ci.resolution} bwl={ci.bwl} offset={ci.offset_v}"
         )
     data["channel_info"] = np.array("\n".join(info_lines))
+    if waveform.trigger_index is not None:
+        data["trigger_index"]    = np.array(waveform.trigger_index)
+        data["trigger_fraction"] = np.array(waveform.trigger_fraction)
 
     np.savez(path, **data)
     print(f"NumPy exported to {path} ({waveform.n_samples} samples)")

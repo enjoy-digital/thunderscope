@@ -18,7 +18,7 @@ def _wf(freq=1e3, amp=0.8, n=10000, sr=100e3, noise=0.0, channels=None):
     for ch in channels:
         t = np.arange(n) / sr
         sig = amp * np.sin(2 * np.pi * freq * t + ch * 0.5) + noise * np.random.randn(n)
-        raw = np.clip(sig * 127 + 128, 0, 255).astype(np.uint8)
+        raw = np.clip(np.round(sig * 127), -128, 127).astype(np.int8)
         raw_data[ch] = raw
         ch_infos[ch] = ChannelInfo(index=ch, resolution=1.0/127)
     return Waveform(channels=ch_infos, raw_data=raw_data, sample_rate=sr)
@@ -438,7 +438,7 @@ class TestSignalGenPremium:
                                    "offset": 0, "noise": 0,
                                    "mod_freq": 1e3, "mod_depth": 0.5}})
         data = sg.generate(0, 50000, 1e6)
-        raw = data.astype(float) - 128
+        raw = data.astype(float)
         # AM signal should have varying envelope.
         envelope = np.abs(raw)
         assert envelope.max() > envelope.min() * 1.3  # Modulation visible.
@@ -448,7 +448,7 @@ class TestSignalGenPremium:
         sg = SignalGenerator({0: {"type": "chirp", "freq": 1e3, "amp": 0.8,
                                    "offset": 0, "noise": 0, "freq_end": 10e3}})
         data = sg.generate(0, 50000, 1e6)
-        raw = data.astype(float) - 128
+        raw = data.astype(float)
         # First half should have lower frequency (longer zero-crossings).
         first = raw[:25000]
         second = raw[25000:]
@@ -463,71 +463,19 @@ class TestSignalGenPremium:
                                    "pulse_width": 3e-4, "rise_time": 5e-5,
                                    "fall_time": 5e-5}})
         data = sg.generate(0, 10000, 1e6)
-        assert data.max() > 200  # Has high pulses.
-        assert data.min() < 50   # Has low regions.
+        assert data.max() > 72  # Has high pulses.
+        assert data.min() < -78   # Has low regions.
 
     def test_square_duty_cycle(self):
         from scopetools.emulator.signal_gen import SignalGenerator
         sg = SignalGenerator({0: {"type": "square", "freq": 1e3, "amp": 0.8,
                                    "offset": 0, "noise": 0, "duty": 0.25}})
         data = sg.generate(0, 10000, 100e3)
-        high = np.sum(data > 180)
-        low = np.sum(data < 80)
+        high = np.sum(data > 52)
+        low = np.sum(data < -48)
         # With 25% duty, high should be ~25% of total.
         ratio = high / (high + low) if (high + low) > 0 else 0
         assert 0.15 < ratio < 0.35
-
-
-# ---- SCPI Server ----
-
-class TestSCPIServer:
-    def test_server_start_stop(self):
-        import socket
-        from scopetools.scpi.server import ScopeSCPIServer
-        from scopetools.core.scope_driver import ScopeDriver, create_bus
-        bus = create_bus("demo")
-        bus.open()
-        scope = ScopeDriver(bus)
-        scope.init()
-        server = ScopeSCPIServer(scope, bind_ip="localhost",
-                                  control_port=15025, waveform_port=15101)
-        server.open()
-        server.start()
-        # Quick connect test.
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.settimeout(2)
-        sock.connect(("localhost", 15025))
-        sock.send(b"*IDN?\n")
-        resp = sock.recv(1024)
-        sock.close()
-        server.close()
-        bus.close()
-        assert b"360nosc0pe" in resp
-
-    def test_scpi_gain_offs(self):
-        import socket
-        from scopetools.scpi.server import ScopeSCPIServer
-        from scopetools.core.scope_driver import ScopeDriver, create_bus
-        bus = create_bus("demo")
-        bus.open()
-        scope = ScopeDriver(bus)
-        scope.init()
-        server = ScopeSCPIServer(scope, bind_ip="localhost",
-                                  control_port=15026, waveform_port=15102)
-        server.open()
-        server.start()
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.settimeout(2)
-        sock.connect(("localhost", 15026))
-        sock.send(b"GAIN?\n")
-        resp1 = sock.recv(1024)
-        sock.send(b"OFFS?\n")
-        resp2 = sock.recv(1024)
-        sock.close()
-        server.close()
-        bus.close()
-        assert b"1" in resp1
-        assert b"0" in resp2
 
 
 # ---- CLI ----
@@ -542,12 +490,9 @@ class TestCLI:
 
     def test_capture_demo_direct(self, tmp_path):
         """Test capture logic directly (avoids subprocess migen import)."""
-        from scopetools.core.scope_driver import ScopeDriver, create_bus
+        from scopetools.core.device import open_device
         from scopetools.export import export
-        bus = create_bus("demo")
-        bus.open()
-        scope = ScopeDriver(bus)
-        scope.init()
+        scope = bus = open_device("demo")
         scope.configure_channel(0, range_v=4.0)
         wf = scope.capture([0], 1000, downsampling=100)
         out = str(tmp_path / "out.npz")
@@ -558,12 +503,9 @@ class TestCLI:
 
     def test_load_and_reexport_direct(self, tmp_path):
         """Test load + re-export directly."""
-        from scopetools.core.scope_driver import ScopeDriver, create_bus
+        from scopetools.core.device import open_device
         from scopetools.export import export, load
-        bus = create_bus("demo")
-        bus.open()
-        scope = ScopeDriver(bus)
-        scope.init()
+        scope = bus = open_device("demo")
         scope.configure_channel(0, range_v=4.0)
         wf = scope.capture([0], 500, downsampling=100)
         npz = str(tmp_path / "data.npz")
@@ -582,7 +524,7 @@ class TestCLI:
         from scopetools.export import export, load
         from scopetools.decode.uart import decode_uart, format_decoded
         voltage = _make_uart_signal("OK", baud=9600, sample_rate=1e6)
-        raw = np.clip(voltage / 3.3 * 127 + 128, 0, 255).astype(np.uint8)
+        raw = np.clip(np.round(voltage / 3.3 * 127), -128, 127).astype(np.int8)
         wf = Waveform(
             channels={0: ChannelInfo(index=0, resolution=3.3/256)},
             raw_data={0: raw}, sample_rate=1e6)

@@ -17,7 +17,7 @@ def _wf(freq=1e3, amp=0.8, n=10000, sr=100e3, noise=0.0, channels=None, offset=0
     for ch in channels:
         t = np.arange(n) / sr
         sig = amp * np.sin(2 * np.pi * freq * t) + offset + noise * np.random.randn(n)
-        raw = np.clip(sig * 127 + 128, 0, 255).astype(np.uint8)
+        raw = np.clip(np.round(sig * 127), -128, 127).astype(np.int8)
         raw_data[ch] = raw
         ch_infos[ch] = ChannelInfo(index=ch, resolution=1.0 / 127)
     return Waveform(channels=ch_infos, raw_data=raw_data, sample_rate=sr)
@@ -27,7 +27,7 @@ def _wf(freq=1e3, amp=0.8, n=10000, sr=100e3, noise=0.0, channels=None, offset=0
 
 class TestWaveformCorner:
     def test_single_sample(self):
-        raw = np.array([128], dtype=np.uint8)
+        raw = np.array([0], dtype=np.int8)
         wf = Waveform(channels={0: ChannelInfo(index=0)}, raw_data={0: raw}, sample_rate=1e6)
         assert wf.n_samples == 1
         assert wf.duration == pytest.approx(1e-6)
@@ -35,21 +35,22 @@ class TestWaveformCorner:
         assert len(v) == 1
 
     def test_all_zeros(self):
-        raw = np.zeros(1000, dtype=np.uint8)
+        raw = np.full(1000, -128, dtype=np.int8)
         wf = Waveform(channels={0: ChannelInfo(index=0, resolution=1.0/127)},
                        raw_data={0: raw}, sample_rate=1e6)
         v = wf.voltage(0)
         assert v.max() == pytest.approx(-128 / 127, abs=0.01)
+        assert wf.clipped(0)
 
     def test_all_255(self):
-        raw = np.full(1000, 255, dtype=np.uint8)
+        raw = np.full(1000, 127, dtype=np.int8)
         wf = Waveform(channels={0: ChannelInfo(index=0, resolution=1.0/127)},
                        raw_data={0: raw}, sample_rate=1e6)
         v = wf.voltage(0)
         assert v.min() == pytest.approx(127 / 127, abs=0.01)
 
     def test_dc_signal(self):
-        raw = np.full(1000, 128, dtype=np.uint8)
+        raw = np.zeros(1000, dtype=np.int8)
         wf = Waveform(channels={0: ChannelInfo(index=0, resolution=1.0/127)},
                        raw_data={0: raw}, sample_rate=1e6)
         v = wf.voltage(0)
@@ -65,12 +66,12 @@ class TestWaveformCorner:
 
     def test_voltage_with_offset(self):
         ci = ChannelInfo(index=0, resolution=0.01, offset_v=2.5)
-        raw = np.full(10, 128, dtype=np.uint8)
+        raw = np.zeros(10, dtype=np.int8)
         wf = Waveform(channels={0: ci}, raw_data={0: raw}, sample_rate=1e6)
         assert wf.voltage(0)[0] == pytest.approx(2.5)
 
     def test_fft_dc_signal(self):
-        raw = np.full(1024, 200, dtype=np.uint8)
+        raw = np.full(1024, 72, dtype=np.int8)
         wf = Waveform(channels={0: ChannelInfo(index=0, resolution=1.0/127)},
                        raw_data={0: raw}, sample_rate=1e6)
         freqs, mag = wf.fft(0, window="rectangular")  # No windowing for DC.
@@ -83,7 +84,7 @@ class TestWaveformCorner:
         n = 1000
         t = np.arange(n) / sr
         sig = np.sin(2 * np.pi * (sr / 2 - 100) * t)  # Just below Nyquist.
-        raw = np.clip(sig * 60 + 128, 0, 255).astype(np.uint8)
+        raw = np.clip(np.round(sig * 60), -128, 127).astype(np.int8)
         wf = Waveform(channels={0: ChannelInfo(index=0, resolution=1.0/127)},
                        raw_data={0: raw}, sample_rate=sr)
         freqs, mag = wf.fft(0)
@@ -95,7 +96,7 @@ class TestWaveformCorner:
         assert np.allclose(result, 0, atol=1e-10)
 
     def test_measure_dc_signal(self):
-        raw = np.full(1000, 200, dtype=np.uint8)
+        raw = np.full(1000, 72, dtype=np.int8)
         wf = Waveform(channels={0: ChannelInfo(index=0, resolution=1.0/127)},
                        raw_data={0: raw}, sample_rate=1e6)
         m = wf.measure(0)
@@ -104,7 +105,7 @@ class TestWaveformCorner:
         assert m["Duty"] == 0
 
     def test_measure_very_short(self):
-        raw = np.array([100, 200], dtype=np.uint8)
+        raw = np.array([-28, 72], dtype=np.int8)
         wf = Waveform(channels={0: ChannelInfo(index=0, resolution=1.0/127)},
                        raw_data={0: raw}, sample_rate=1e6)
         m = wf.measure(0)
@@ -118,7 +119,7 @@ class TestSignalGenCorner:
         from scopetools.emulator.signal_gen import SignalGenerator
         sg = SignalGenerator({0: {"type": "sine", "freq": 0, "amp": 0.8, "offset": 0, "noise": 0}})
         data = sg.generate(0, 1000, 1e6)
-        # freq=0 sine → constant 0 → raw all 128.
+        # freq=0 sine → constant 0 → raw all 0.
         assert np.std(data.astype(float)) < 2
 
     def test_very_high_frequency(self):
@@ -131,20 +132,20 @@ class TestSignalGenCorner:
         from scopetools.emulator.signal_gen import SignalGenerator
         sg = SignalGenerator({0: {"type": "sine", "freq": 1e3, "amp": 0, "offset": 0, "noise": 0}})
         data = sg.generate(0, 1000, 1e6)
-        assert np.all(data == 128)
+        assert np.all(data == 0)
 
     def test_full_amplitude(self):
         from scopetools.emulator.signal_gen import SignalGenerator
         sg = SignalGenerator({0: {"type": "sine", "freq": 1e3, "amp": 1.0, "offset": 0, "noise": 0}})
         data = sg.generate(0, 10000, 100e3)
-        assert data.max() == 255
-        assert data.min() == 1  # clip(1*127+128-127=1)
+        assert data.max() == 127
+        assert data.min() == -127
 
     def test_clipping_with_offset(self):
         from scopetools.emulator.signal_gen import SignalGenerator
         sg = SignalGenerator({0: {"type": "sine", "freq": 1e3, "amp": 0.8, "offset": 0.5, "noise": 0}})
         data = sg.generate(0, 10000, 100e3)
-        assert data.max() == 255  # Should clip.
+        assert data.max() == 127  # Should clip.
 
     def test_noise_only(self):
         from scopetools.emulator.signal_gen import SignalGenerator
@@ -516,7 +517,7 @@ class TestNotebookCorner:
 class TestExportCorner:
     def test_single_sample_csv(self, tmp_path):
         from scopetools.export.csv_export import export_csv
-        raw = np.array([128], dtype=np.uint8)
+        raw = np.array([0], dtype=np.int8)
         wf = Waveform(channels={0: ChannelInfo(index=0)}, raw_data={0: raw}, sample_rate=1e6)
         path = str(tmp_path / "single.csv")
         export_csv(wf, path)
@@ -525,7 +526,7 @@ class TestExportCorner:
     def test_single_channel_wav(self, tmp_path):
         import wave
         from scopetools.export.wav_export import export_wav
-        raw = np.array([0, 64, 128, 192, 255], dtype=np.uint8)
+        raw = np.array([-128, -64, 0, 64, 127], dtype=np.int8)
         wf = Waveform(channels={0: ChannelInfo(index=0)}, raw_data={0: raw}, sample_rate=44100)
         path = str(tmp_path / "mono.wav")
         export_wav(wf, path)
@@ -535,7 +536,7 @@ class TestExportCorner:
 
     def test_npz_roundtrip_single_channel(self, tmp_path):
         from scopetools.export import export, load
-        raw = np.arange(100, dtype=np.uint8)
+        raw = np.arange(100, dtype=np.int8)
         wf = Waveform(channels={0: ChannelInfo(index=0, resolution=0.05)},
                        raw_data={0: raw}, sample_rate=44100)
         path = str(tmp_path / "rt.npz")
@@ -546,7 +547,7 @@ class TestExportCorner:
     def test_vcd_no_changes(self, tmp_path):
         """VCD with constant signal should have minimal output."""
         from scopetools.export.vcd_export import export_vcd
-        raw = np.full(100, 128, dtype=np.uint8)
+        raw = np.zeros(100, dtype=np.int8)
         wf = Waveform(channels={0: ChannelInfo(index=0)}, raw_data={0: raw}, sample_rate=1e6)
         path = str(tmp_path / "const.vcd")
         export_vcd(wf, path)

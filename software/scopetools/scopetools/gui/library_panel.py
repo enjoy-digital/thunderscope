@@ -39,8 +39,8 @@ class LibraryPanel:
             return
 
         # Apply to signal generator (only works in demo mode).
-        if hasattr(self.scope.bus, 'signal_gen'):
-            apply_library_to_generator(name, self.scope.bus.signal_gen)
+        if hasattr(self.scope, 'signal_gen'):
+            apply_library_to_generator(name, self.scope.signal_gen)
             dpg.set_value("lib_description", entry.get("description", ""))
         else:
             dpg.set_value("lib_description", "Signal library only works in demo mode")

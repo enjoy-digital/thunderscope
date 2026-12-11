@@ -2,22 +2,19 @@
 
 import unittest
 
-from scopetools.core.scope_driver import ScopeDriver, create_bus
+from scopetools.core.device import open_device
 from scopetools.core.scope_tables import TIME_DIV_STEPS, VDIV_STEPS
 
 
 class AutosetupOnEmulator(unittest.TestCase):
     def setUp(self):
-        self.bus = create_bus("demo", signal_configs={
+        self.scope = open_device("demo", signal_configs={
             0: {"type": "sine", "freq": 1_000.0, "amp": 0.6},
             1: {"type": "sine", "freq": 10_000.0, "amp": 0.3},
         })
-        self.bus.open()
-        self.scope = ScopeDriver(self.bus)
-        self.scope.init()
 
     def tearDown(self):
-        self.bus.close()
+        self.scope.close()
 
     def test_single_channel(self):
         result = self.scope.autosetup(channels=[0])
