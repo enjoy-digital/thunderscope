@@ -110,17 +110,18 @@ $ openFPGALoader -c digilent_hs2 --fpga-part xc7a50tcsg325 build_openxc7/gatewar
   Vivado build of the same variant (`gateware/openxc7/` replaces the two Xilinx macros it uses).
   `--no-pcie --with-jtagbone` builds without it.
 - The system clock is 70MHz (125MHz with Vivado), the CSR bus and the capture -> DMA stream are
-  registered. The 1GS/s stream needs 62.5MHz.
+  registered, and nextpnr runs with its static placer (ADC and system clocks ~25% faster than with
+  the default one on this design). The 1GS/s stream needs 62.5MHz.
 - No `--flash` (.bit only): load over JTAG, then **warm-reboot the host**. A PCIe rescan after a JTAG
   load is not enough for a valid test (link at Gen1, reads at 0xffffffff).
 - nextpnr: a recent main (himbaechel xilinx) plus three fixes, without which the bitstream does not
   work: tie of the open CE/CLR of the BUFR (ADC clock stopped), defaults of the GTPE2_CHANNEL
   parameters the netlist does not set (no PCIe link), bounds in `timing_opt` (abort with
   `-o timing-opt`).
-- Timings: nextpnr reports the system clock met, but not the ADC frame clock (~90-100MHz for 125MHz)
-  nor the PCIe user clock (~110-119MHz for 125MHz). On the Rev4 + XC7A50T board, this build passes
-  `thunderscope_util check` (48 cases) and `bench` (60GB at 1GB/s, 0 errors) at room temperature:
-  enough to experiment, not a replacement for the Vivado build.
+- Timings: nextpnr reports the system clock met (~80MHz for 70MHz), but not the ADC frame clock
+  (~105-115MHz for 125MHz) nor the PCIe user clock (~100-117MHz for 125MHz). On the Rev4 + XC7A50T
+  board, this build passes `thunderscope_util check` (48 cases, 8 runs) and `bench` (30GB at 1GB/s,
+  0 errors) at room temperature: enough to experiment, not a replacement for the Vivado build.
 
 ## Simulation
 

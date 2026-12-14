@@ -49,6 +49,9 @@ class BaseSoC(SoCMini):
         pcie_ip_sources = None,
     ):
         platform = thunderscope_platform.Platform(variant=variant, toolchain=toolchain)
+        if toolchain == "openxc7":
+            # Static placer: on this design, ~25% faster ADC/system clocks than with the default one.
+            platform.toolchain._pnr_opts += " --placer static "
 
         # CRG --------------------------------------------------------------------------------------
         self.crg = CRG(platform, sys_clk_freq, speedgrade=platform.config["speedgrade"])
