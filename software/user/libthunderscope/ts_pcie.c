@@ -2,6 +2,9 @@
  *
  * libthunderscope: LitePCIe backend (CSRs through the LitePCIe driver, samples through its DMA).
  *
+ * "bridge:" devices use the same code with the CSRs accessed through a litex_server (Etherbone
+ * over TCP: JTAGBone/UARTBone builds); there are no samples then (board bring-up and debug).
+ *
  * This file is part of Thunderscope-LiteX project.
  *
  * Copyright (c) 2026 Florent Kermarrec <florent@enjoy-digital.fr>
@@ -15,6 +18,10 @@
 #include <time.h>
 #include <poll.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <netdb.h>
 
 #include "liblitepcie.h"
 #include "csr.h"
@@ -105,6 +112,8 @@ static const uint8_t dpot_wiper_reg[4]         = {0x00, 0x01, 0x06, 0x07};
 
 struct pcie_priv {
     int      fd;
+    int      eb;            /* litex_server socket (bridge devices), else -1. */
+    bool     eb_error;
     const struct board *board;
     char     path[256];
     /* Shadow of the hardware settings (only written on change). */
@@ -127,8 +136,106 @@ struct pcie_priv {
     uint32_t hw_last;
 };
 
-static uint32_t rd(struct pcie_priv *p, uint32_t addr)             { return litepcie_readl(p->fd, addr); }
-static void     wr(struct pcie_priv *p, uint32_t addr, uint32_t v) { litepcie_writel(p->fd, addr, v); }
+/* Etherbone (litex_server) ----------------------------------------------------------------------*/
+
+static void be32(uint8_t *b, uint32_t v) { b[0] = v >> 24; b[1] = v >> 16; b[2] = v >> 8; b[3] = v; }
+
+static int eb_xfer(int fd, const uint8_t *tx, size_t tx_len, uint8_t *rx, size_t rx_len)
+{
+    size_t done = 0;
+    while (done < tx_len) {
+        ssize_t n = send(fd, tx + done, tx_len - done, MSG_NOSIGNAL);
+        if (n <= 0)
+            return -1;
+        done += n;
+    }
+    for (done = 0; done < rx_len; ) {
+        ssize_t n = recv(fd, rx + done, rx_len - done, 0);
+        if (n <= 0)
+            return -1;
+        done += n;
+    }
+    return 0;
+}
+
+static uint32_t eb_read(struct pcie_priv *p, uint32_t addr)
+{
+    /* Packet header (magic, version, 32-bit addresses/ports), record (1 read), return and read addresses. */
+    uint8_t tx[20] = {0x4e, 0x6f, 0x10, 0x44, 0, 0, 0, 0, 0x00, 0x0f, 0x00, 0x01};
+    uint8_t rx[20];
+    be32(tx + 16, addr);
+    if (eb_xfer(p->eb, tx, sizeof(tx), rx, sizeof(rx)) < 0) {
+        if (!p->eb_error)
+            fprintf(stderr, "thunderscope: bridge read failed.\n");
+        p->eb_error = true;
+        return 0;
+    }
+    return ((uint32_t)rx[16] << 24) | (rx[17] << 16) | (rx[18] << 8) | rx[19];
+}
+
+static void eb_write(struct pcie_priv *p, uint32_t addr, uint32_t v)
+{
+    uint8_t tx[20] = {0x4e, 0x6f, 0x10, 0x44, 0, 0, 0, 0, 0x00, 0x0f, 0x01, 0x00};
+    be32(tx + 12, addr);
+    be32(tx + 16, v);
+    if (eb_xfer(p->eb, tx, sizeof(tx), NULL, 0) < 0) {
+        if (!p->eb_error)
+            fprintf(stderr, "thunderscope: bridge write failed.\n");
+        p->eb_error = true;
+    }
+}
+
+/* "[host[:port]]" (default: localhost:1234). */
+static int eb_open(const char *args)
+{
+    char host[128] = "localhost", port[16] = "1234";
+    struct addrinfo hints = {0}, *res, *ai;
+    const char *colon = strchr(args, ':');
+    int fd = -1, one = 1;
+    if (*args && args != colon)
+        snprintf(host, sizeof(host), "%.*s", colon ? (int)(colon - args) : (int)strlen(args), args);
+    if (colon && colon[1])
+        snprintf(port, sizeof(port), "%s", colon + 1);
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host, port, &hints, &res))
+        return -1;
+    for (ai = res; ai; ai = ai->ai_next) {
+        fd = socket(ai->ai_family, ai->ai_socktype | SOCK_CLOEXEC, ai->ai_protocol);
+        if (fd < 0)
+            continue;
+        if (!connect(fd, ai->ai_addr, ai->ai_addrlen))
+            break;
+        close(fd);
+        fd = -1;
+    }
+    freeaddrinfo(res);
+    if (fd >= 0) {
+        struct timeval tv = {5, 0};
+        struct pollfd pfd = {fd, POLLIN, 0};
+        char info[256];
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        /* The server first sends an (unframed) information string: dropped. */
+        if (poll(&pfd, 1, 500) > 0 && recv(fd, info, sizeof(info), 0) <= 0) {
+            close(fd);
+            fd = -1;
+        }
+    }
+    return fd;
+}
+
+static uint32_t rd(struct pcie_priv *p, uint32_t addr)
+{
+    return p->eb >= 0 ? eb_read(p, addr) : litepcie_readl(p->fd, addr);
+}
+
+static void wr(struct pcie_priv *p, uint32_t addr, uint32_t v)
+{
+    if (p->eb >= 0)
+        eb_write(p, addr, v);
+    else
+        litepcie_writel(p->fd, addr, v);
+}
 
 /* SPI (LiteX SPIMaster, 24-bit) -----------------------------------------------------------------*/
 
@@ -387,6 +494,15 @@ static void dma_stop(struct pcie_priv *p)
 
 /* Backend ---------------------------------------------------------------------------------------*/
 
+static void priv_close(struct pcie_priv *p)
+{
+    if (p->fd >= 0)
+        close(p->fd);
+    if (p->eb >= 0)
+        close(p->eb);
+    free(p);
+}
+
 static int pcie_open(struct ts_dev *dev, const char *args)
 {
     struct pcie_priv *p;
@@ -397,18 +513,27 @@ static int pcie_open(struct ts_dev *dev, const char *args)
     p = calloc(1, sizeof(*p));
     if (!p)
         return TS_ERR_IO;
-    snprintf(p->path, sizeof(p->path), "%s", *args ? args : "/dev/litepcie0");
-    p->fd = open(p->path, O_RDWR | O_CLOEXEC);
-    if (p->fd < 0) {
-        free(p);
-        return TS_ERR_NODEV;
+    p->fd = -1;
+    p->eb = -1;
+    if (!strncmp(args, "bridge", 6) && (args[6] == 0 || args[6] == ':')) {
+        p->eb = eb_open(args[6] ? args + 7 : "");
+        if (p->eb < 0) {
+            free(p);
+            return TS_ERR_NODEV;
+        }
+    } else {
+        snprintf(p->path, sizeof(p->path), "%s", *args ? args : "/dev/litepcie0");
+        p->fd = open(p->path, O_RDWR | O_CLOEXEC);
+        if (p->fd < 0) {
+            free(p);
+            return TS_ERR_NODEV;
+        }
     }
     for (i = 0; i < (int)sizeof(ident) - 1; i++)
         ident[i] = rd(p, CSR_IDENTIFIER_MEM_BASE + 4 * i) & 0xff;
     ident[i] = 0;
     if (strncmp(ident, "Thunderscope", 12)) {
-        close(p->fd);
-        free(p);
+        priv_close(p);
         return TS_ERR_NODEV;
     }
     p->board = &boards[0];
@@ -421,8 +546,7 @@ static int pcie_open(struct ts_dev *dev, const char *args)
     wr(p, CSR_ADC_CAPTURE_CONTROL_ADDR, CAPTURE_STOP);
     /* THUNDERSCOPE_NO_INIT: keep the board as it is (debug). */
     if (!getenv("THUNDERSCOPE_NO_INIT") && board_init(p) < 0) {
-        close(p->fd);
-        free(p);
+        priv_close(p);
         return TS_ERR_IO;
     }
     dev->capture_depth_words = rd(p, CSR_ADC_CAPTURE_DEPTH_ADDR);
@@ -435,8 +559,7 @@ static void pcie_close(struct ts_dev *dev)
     struct pcie_priv *p = dev->priv;
     wr(p, CSR_ADC_CAPTURE_CONTROL_ADDR, CAPTURE_STOP);
     dma_stop(p);
-    close(p->fd);
-    free(p);
+    priv_close(p);
 }
 
 static int pcie_get_info(struct ts_dev *dev, struct ts_info *info)
@@ -536,6 +659,9 @@ static int pcie_start(struct ts_dev *dev)
 {
     struct pcie_priv *p = dev->priv;
     uint32_t limit = dev->hw.limit_words;
+
+    if (p->eb >= 0)
+        return TS_ERR_UNSUP; /* No samples through a bridge. */
 
     /* Frontend settled after the last relay change. */
     if (dev->hw.source == TS_SOURCE_ADC) {

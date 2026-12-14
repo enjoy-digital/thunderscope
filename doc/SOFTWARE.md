@@ -27,6 +27,9 @@ sudo make -C software/user install                        # Optional: /usr/local
 Every tool takes `-d <device>` (default: `$THUNDERSCOPE_DEVICE`, else `pcie:/dev/litepcie0`):
 
 - `pcie:/dev/litepcieN`: the board.
+- `bridge[:host[:port]]`: the board through a `litex_server` (default `localhost:1234`), for builds
+  with `--with-jtagbone`: registers only (`info`, `clock`, `adc_align`, `reg`...), no samples. For
+  bring-up/debug without a PCIe link; needs the CSR map of the PCIe build (not `--no-pcie`).
 - `sim` or `sim:key=value,...`: simulated board, same API/stream format. Keys: `signal`
   (sine|square|triangle|saw|dc: channel 1, the next channels take the next shapes), `freq` (channel n:
   n x freq), `amp`, `dc`, `noise` (V), `errors=1` (frontend offset errors, for the calibration),
