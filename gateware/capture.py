@@ -303,7 +303,11 @@ class CaptureCore(LiteXModule):
         ]
 
         # Control/Status crossings.
-        self.specials += MultiReg(capture.datapath_enable, datapath.enable, adc_domain)
+        # The enable is decoded from the state of the FSM: registered before the crossing, a glitch
+        # of the decoding sampled in the ADC domain else restarts the datapath just after its start.
+        datapath_enable = Signal()
+        self.sync += datapath_enable.eq(capture.datapath_enable)
+        self.specials += MultiReg(datapath_enable, datapath.enable, adc_domain)
         self.specials += MultiReg(datapath.overflow, self._status.fields.cdc_overflow, "sys")
         self.stat_rst_ps = stat_rst_ps = PulseSynchronizer("sys", adc_domain)
         self.latch_ps    = latch_ps    = PulseSynchronizer("sys", adc_domain)
