@@ -154,11 +154,28 @@ static void cmd_check(struct ts_dev *dev)
                     errors_total++;
                     continue;
                 }
-                for (i = 0; i < (uint64_t)n * channels; i++)
-                    errors += buf[i] != test_byte(source, (i / channels) * info.decimation * channels + i % channels);
+                uint64_t first = 0;
+                for (i = 0; i < (uint64_t)n * channels; i++) {
+                    if (buf[i] != test_byte(source, (i / channels) * info.decimation * channels + i % channels)) {
+                        if (!errors)
+                            first = i;
+                        errors++;
+                    }
+                }
                 printf("%d channel(s), %s, /%-4u: %8llu bytes, %llu errors\n", channels,
                     source == TS_SOURCE_RAMP ? "ramp   " : "counter", info.decimation,
                     (unsigned long long)n * channels, (unsigned long long)errors);
+                if (errors) {
+                    /* First mismatch: the bytes received around it and the expected ones. */
+                    uint64_t from = first >= 8 ? first - 8 : 0;
+                    printf("  first error at byte %llu, received:", (unsigned long long)first);
+                    for (i = from; i < from + 24 && i < (uint64_t)n * channels; i++)
+                        printf(" %02x", buf[i]);
+                    printf("\n  expected:");
+                    for (i = from; i < from + 24 && i < (uint64_t)n * channels; i++)
+                        printf(" %02x", test_byte(source, (i / channels) * info.decimation * channels + i % channels));
+                    printf("\n");
+                }
                 errors_total += errors != 0;
             }
         }
