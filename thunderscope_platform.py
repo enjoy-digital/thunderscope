@@ -214,6 +214,19 @@ variants = {
     },
 }
 
+# Open-source flow ---------------------------------------------------------------------------------
+
+def _open_flow_io(io):
+    """IOs for the open-source flow: nextpnr has no RSDS_25, the ADC inputs are declared LVDS_25 (same
+    differential receiver for an input; the termination setting is kept)."""
+    def convert(item):
+        if isinstance(item, IOStandard) and item.name == "RSDS_25":
+            return IOStandard("LVDS_25")
+        if isinstance(item, Subsignal):
+            return Subsignal(item.name, *[convert(c) for c in item.constraints])
+        return item
+    return [tuple(convert(item) for item in resource) for resource in io]
+
 # Platform -----------------------------------------------------------------------------------------
 
 class Platform(Xilinx7SeriesPlatform):
@@ -224,7 +237,18 @@ class Platform(Xilinx7SeriesPlatform):
         assert variant in variants, f"Unknown variant {variant}, available: {', '.join(variants)}."
         self.variant = variant
         self.config  = variants[variant]
-        Xilinx7SeriesPlatform.__init__(self, self.config["device"], self.config["io"], name="thunderscope", toolchain=toolchain)
+        io = self.config["io"]
+        if toolchain != "vivado":
+            io = _open_flow_io(io)
+        Xilinx7SeriesPlatform.__init__(self, self.config["device"], io, name="thunderscope", toolchain=toolchain)
+
+        self.toolchain_name = toolchain
+        if toolchain != "vivado":
+            # Open-source flow (openXC7: Yosys + nextpnr + Project X-Ray), experimental: only the .bit
+            # is produced and the Vivado Tcl of the design/cores has no equivalent (the pre-placement
+            # commands go to a list nothing reads, the platform commands are dropped).
+            self.toolchain.pre_placement_commands = []
+            return
 
         self.toolchain.bitstream_commands = [
             "set_property BITSTREAM.CONFIG.SPI_BUSWIDTH 4 [current_design]",
@@ -238,6 +262,10 @@ class Platform(Xilinx7SeriesPlatform):
             # Non-Multiboot SPI-Flash bitstream generation.
             f"write_cfgmem -force -format bin -interface spix4 -size {self.config['flash_size']} -loadbit \"up 0x0 {{build_name}}.bit\" -file {{build_name}}.bin",
         ]
+
+    def add_platform_command(self, *args, **kwargs):
+        if self.toolchain_name == "vivado": # Vivado Tcl/XDC only.
+            Xilinx7SeriesPlatform.add_platform_command(self, *args, **kwargs)
 
     def create_programmer(self, name="openocd"):
         if name == "openocd":
