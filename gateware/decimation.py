@@ -181,8 +181,10 @@ class Decimator(LiteXModule):
         W          = Signal(24)
         wcnt       = Signal(24)
         last       = Signal()
+        W_m1       = Signal((25, True)) # W - 1, registered: keeps the subtraction out of the compare.
         self.sync += W.eq(decim >> (3 - sh))
-        self.comb += last.eq(wcnt == (W - 1))
+        self.sync += W_m1.eq((decim >> (3 - sh)) - 1)
+        self.comb += last.eq(wcnt == W_m1)
 
         g_valid    = Signal()
         g_min      = [Signal((8,  True), name=f"g_min{c}") for c in range(4)]
