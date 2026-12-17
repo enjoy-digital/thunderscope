@@ -77,19 +77,32 @@ class Packer(LiteXModule):
         mark_cur   = Signal()
         mark_next  = Signal()
         emit       = Signal()
-        self.comb += [
+        # Input stage: beat registered with its bytes masked (timings).
+        i_valid    = Signal()
+        i_nbytes   = Signal(4)
+        i_mark     = Signal()
+        i_mark_off = Signal(3)
+        i_phase    = Signal(24)
+        self.sync += [
+            i_valid.eq(self.valid),
+            i_nbytes.eq(self.nbytes),
+            i_mark.eq(self.mark),
+            i_mark_off.eq(self.mark_off),
+            i_phase.eq(self.phase),
             [masked[8*b:8*(b+1)].eq(Mux(b < self.nbytes, self.data[8*b:8*(b+1)], 0)) for b in range(8)],
+        ]
+        self.comb += [
             # Shift amount as a concatenation: in Verilog, 8*level would be truncated to 4 bits.
             new_buf.eq(buf | (masked << Cat(Constant(0, 3), level[:4]))),
-            new_level.eq(level + self.nbytes),
+            new_level.eq(level + i_nbytes),
             emit.eq(new_level >= 16),
-            mark_pos.eq(level + self.mark_off),
-            mark_cur.eq(self.mark  & (mark_pos < 16)),
-            mark_next.eq(self.mark & (mark_pos >= 16)),
+            mark_pos.eq(level + i_mark_off),
+            mark_cur.eq(i_mark  & (mark_pos < 16)),
+            mark_next.eq(i_mark & (mark_pos >= 16)),
         ]
         self.sync += [
             source.valid.eq(0),
-            If(~self.valid,
+            If(~i_valid,
                 buf.eq(0),
                 level.eq(0),
                 trig.eq(0),
@@ -97,19 +110,19 @@ class Packer(LiteXModule):
                 If(mark_cur & ~trig,
                     trig.eq(1),
                     trig_off.eq(mark_pos[:4]),
-                    trig_phase.eq(self.phase),
+                    trig_phase.eq(i_phase),
                 ),
                 If(emit,
                     source.valid.eq(1),
                     source.data.eq(new_buf[:128]),
                     source.trig.eq(trig | mark_cur),
                     source.trig_off.eq(Mux(trig, trig_off, mark_pos[:4])),
-                    source.trig_phase.eq(Mux(trig, trig_phase, self.phase)),
+                    source.trig_phase.eq(Mux(trig, trig_phase, i_phase)),
                     buf.eq(new_buf[128:]),
                     level.eq(new_level - 16),
                     trig.eq(mark_next),
                     trig_off.eq(mark_pos[:4]),
-                    trig_phase.eq(self.phase),
+                    trig_phase.eq(i_phase),
                 ).Else(
                     buf.eq(new_buf),
                     level.eq(new_level),

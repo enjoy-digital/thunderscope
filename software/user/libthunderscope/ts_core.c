@@ -304,6 +304,7 @@ int ts_open(const char *path, struct ts_dev **pdev)
         dev->backend = &ts_backend_sim;
         args = path[3] ? path + 4 : "";
     } else {
+        /* "bridge[:host[:port]]" is handled by the same backend (CSRs through a litex_server). */
         dev->backend = &ts_backend_pcie;
         args = !strncmp(path, "pcie:", 5) ? path + 5 : path;
     }

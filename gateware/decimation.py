@@ -86,7 +86,13 @@ class Decimator(LiteXModule):
         for (_sh, _n, _nxt), (_cnt, _new) in small_decimation_table().items():
             cases[_nxt | (_n << 3) | (_sh << 6)] = [cnt_s.eq(_cnt), nxt_s.eq(_new)]
         self.comb += Case(Cat(nxt[:3], decim[:3], sh), cases)
-        self.comb += has.eq(nxt < F)
+        # N >= 8: nxt - F and nxt + N - F are computed in parallel (N - F registered), the borrow of
+        # the first one (nxt < F) selects the next value: one carry chain and a mux.
+        nxt_sub = Signal((25, True))
+        dmf     = Signal(24)
+        self.sync += dmf.eq(decim - F)
+        self.comb += nxt_sub.eq(nxt - F)
+        self.comb += has.eq(nxt_sub[24])
 
         a_valid  = Signal()
         a_wire   = Array([Signal(8, name=f"a_wire{i}") for i in range(8)])
@@ -110,9 +116,9 @@ class Decimator(LiteXModule):
                 a_stride.eq(0),
                 a_cnt.eq(has),
                 If(has,
-                    nxt.eq(nxt + decim - F),
+                    nxt.eq(nxt + dmf),
                 ).Else(
-                    nxt.eq(nxt - F),
+                    nxt.eq(nxt_sub[:24]),
                 ),
             ),
         ]
@@ -181,8 +187,10 @@ class Decimator(LiteXModule):
         W          = Signal(24)
         wcnt       = Signal(24)
         last       = Signal()
+        W_m1       = Signal((25, True)) # W - 1, registered: keeps the subtraction out of the compare.
         self.sync += W.eq(decim >> (3 - sh))
-        self.comb += last.eq(wcnt == (W - 1))
+        self.sync += W_m1.eq((decim >> (3 - sh)) - 1)
+        self.comb += last.eq(wcnt == W_m1)
 
         g_valid    = Signal()
         g_min      = [Signal((8,  True), name=f"g_min{c}") for c in range(4)]
